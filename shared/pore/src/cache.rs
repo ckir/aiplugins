@@ -80,7 +80,7 @@ fn is_scratch_name(name: &str) -> bool {
             .is_some_and(|n| !n.is_empty())
 }
 
-fn read_marker(dir: &Path) -> Option<Marker> {
+pub(crate) fn read_marker(dir: &Path) -> Option<Marker> {
     let bytes = fs::read(dir.join(MARKER_FILE)).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
@@ -90,7 +90,7 @@ fn has_marker(dir: &Path) -> bool {
 }
 
 /// The sum of the file lengths below `dir`; symlinks are not followed.
-fn dir_size(dir: &Path) -> u64 {
+pub(crate) fn dir_size(dir: &Path) -> u64 {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };

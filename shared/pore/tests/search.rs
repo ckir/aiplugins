@@ -197,6 +197,73 @@ fn counter() -> (Arc<AtomicUsize>, Arc<dyn Fn() + Send + Sync>) {
     )
 }
 
+/// Neither a cache nor a lock file exists: the call stopped before creating anything.
+fn assert_nothing_created(env: &Env) {
+    assert_eq!(entries(&env.layout.caches), Vec::<String>::new());
+    assert_eq!(entries(&env.layout.locks), Vec::<String>::new());
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// The marker a plain English search of `root` itself records.
+fn requested_marker(root: &Path) -> Marker {
+    Marker {
+        schema_version: SCHEMA_VERSION,
+        root: root.to_path_buf(),
+        dir: root.to_path_buf(),
+        language: "english".to_string(),
+        glob: Vec::new(),
+    }
+}
+
+fn marker_of(env: &Env, key: &str) -> Option<Marker> {
+    let bytes = fs::read(live(env, key).join(MARKER_FILE)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn set_marker(dir: &Path, marker: &Marker) {
+    fs::write(dir.join(MARKER_FILE), serde_json::to_vec(marker).unwrap()).unwrap();
+}
+
+/// A copy of a valid cache built for a DIFFERENT tree (one file, `other.txt`),
+/// kept outside the caches directory.
+fn foreign_cache(f: &Fx) -> PathBuf {
+    let other = fx(&[("other.txt", "needle")]);
+    search(&other.env, &req("needle")).unwrap();
+    let key = key_of(&other.root, &other.root, "english", &[]);
+    let staging = f.base.join("staging");
+    copy_dir(&live(&other.env, &key), &staging);
+    staging
+}
+
+/// A cache budget that fits the larger of the caches of `a` and `b` but not
+/// both; measured under the default budget, and the caches are cleared again.
+fn one_cache_budget(f: &Fx) -> u64 {
+    search(&f.env, &req_dir("needle", "a")).unwrap();
+    search(&f.env, &req_dir("needle", "b")).unwrap();
+    let sizes: Vec<u64> = cache::list(&f.env.layout)
+        .unwrap()
+        .iter()
+        .map(|c| c.bytes)
+        .collect();
+    assert_eq!(sizes.len(), 2);
+    let (big, small) = (*sizes.iter().max().unwrap(), *sizes.iter().min().unwrap());
+    index_clear(&f.env, None).unwrap();
+    assert!(cache::list(&f.env.layout).unwrap().is_empty());
+    big + small / 2
+}
+
 #[test]
 fn empty_tree_returns_no_hits() {
     let f = fx(&[]);
@@ -254,8 +321,30 @@ fn invalid_requests_do_not_start_an_update() {
     assert_eq!(e.code, Code::TooLarge);
 
     assert_eq!(updates.load(Ordering::SeqCst), 0, "no update may start");
-    assert_eq!(entries(&f.env.layout.caches), Vec::<String>::new());
-    assert_eq!(entries(&f.env.layout.locks), Vec::<String>::new());
+    assert_nothing_created(&f.env);
+}
+
+#[test]
+fn invalid_glob_is_bad_argument_and_creates_nothing() {
+    let f = fx(&[("a.txt", "needle")]);
+    let e = search(
+        &f.env,
+        &SearchRequest {
+            glob: vec!["[a".to_string()],
+            ..req("needle")
+        },
+    )
+    .unwrap_err();
+    assert_eq!(e.code, Code::BadArgument);
+    assert_nothing_created(&f.env);
+}
+
+#[test]
+fn dir_that_is_a_file_is_not_found_and_creates_nothing() {
+    let f = fx(&[("a.txt", "needle")]);
+    let e = search(&f.env, &req_dir("needle", "a.txt")).unwrap_err();
+    assert_eq!(e.code, Code::NotFound);
+    assert_nothing_created(&f.env);
 }
 
 #[test]
@@ -422,6 +511,7 @@ fn dir_naming_a_hidden_directory_is_bad_argument() {
     let f = fx(&[(".secret/a.txt", "needle"), ("b.txt", "needle")]);
     let e = search(&f.env, &req_dir("needle", ".secret")).unwrap_err();
     assert_eq!(e.code, Code::BadArgument);
+    assert_nothing_created(&f.env);
     let r = search(&f.env, &req("needle")).unwrap();
     assert_eq!(hit_paths(&r), ["b.txt"], "a hidden file is never a result");
 }
@@ -436,6 +526,7 @@ fn dir_below_a_gitignored_directory_is_bad_argument() {
     fs::create_dir_all(f.root.join(".git")).unwrap();
     let e = search(&f.env, &req_dir("needle", "ignored/sub")).unwrap_err();
     assert_eq!(e.code, Code::BadArgument);
+    assert_nothing_created(&f.env);
 }
 
 #[test]
@@ -613,20 +704,7 @@ fn eviction_removes_an_old_cache_after_a_search() {
     let key_a = key_of(&f.root, &dir_a, "english", &[]);
     let key_b = key_of(&f.root, &dir_b, "english", &[]);
 
-    // Measure both sizes under the default (large) budget.
-    search(&f.env, &req_dir("needle", "a")).unwrap();
-    search(&f.env, &req_dir("needle", "b")).unwrap();
-    let sizes: Vec<u64> = cache::list(&f.env.layout)
-        .unwrap()
-        .iter()
-        .map(|c| c.bytes)
-        .collect();
-    assert_eq!(sizes.len(), 2);
-    let (big, small) = (*sizes.iter().max().unwrap(), *sizes.iter().min().unwrap());
-    index_clear(&f.env, None).unwrap();
-    assert!(cache::list(&f.env.layout).unwrap().is_empty());
-
-    f.env.limits.cache_budget_bytes = big + small / 2;
+    f.env.limits.cache_budget_bytes = one_cache_budget(&f);
     search(&f.env, &req_dir("needle", "a")).unwrap();
     std::thread::sleep(Duration::from_millis(50));
     search(&f.env, &req_dir("needle", "b")).unwrap();
@@ -832,9 +910,30 @@ fn plant(env: &Env, key: &str, root: &Path, schema_version: u32, junk: Option<&s
 fn status_skips_an_old_schema_cache_beside_a_healthy_one() {
     let f = fx(&[("a.txt", "needle")]);
     search(&f.env, &req("needle")).unwrap();
+    let healthy = key_of(&f.root, &f.root, "english", &[]);
+
+    // An old-schema cache with a VALID index: a copy of the healthy one whose
+    // marker says schema 0. Only the schema check can skip it.
     let old = "a".repeat(32);
+    copy_dir(&live(&f.env, &healthy), &live(&f.env, &old));
+    set_marker(
+        &live(&f.env, &old),
+        &Marker {
+            schema_version: 0,
+            ..requested_marker(&f.root)
+        },
+    );
+    FileIndex::open_existing(
+        &f.root,
+        &f.root,
+        &live(&f.env, &old),
+        &FileIndexOptions::default(),
+        &f.env.limits,
+    )
+    .expect("the copy holds a valid index, so only its schema can exclude it");
+
+    // A corrupt cache, too.
     let corrupt = "b".repeat(32);
-    plant(&f.env, &old, &f.root, 0, None);
     plant(
         &f.env,
         &corrupt,
@@ -847,6 +946,7 @@ fn status_skips_an_old_schema_cache_beside_a_healthy_one() {
     let status = index_status(&f.env, None).unwrap();
     assert_eq!(status.indexes.len(), 1, "{status:?}");
     assert_eq!(status.indexes[0].dir, s(&f.root));
+    assert_eq!(status.indexes[0].files, 1);
 
     let cleared = index_clear(&f.env, None).unwrap();
     assert_eq!(cleared.removed, 3);
@@ -901,4 +1001,181 @@ fn clear_is_all_or_nothing_when_one_is_busy() {
         assert_eq!(cache::list(&f.env.layout).unwrap().len(), 2);
     }
     assert_eq!(index_clear(&f.env, None).unwrap().removed, 2);
+}
+
+/// Replace the live cache (first call of the hook only) by a copy of the
+/// foreign cache, with `rewrite` applied to the copy.
+fn swap_in_foreign(
+    f: &mut Fx,
+    every_call: bool,
+    rewrite: impl Fn(&Path) + Send + Sync + 'static,
+) -> Arc<AtomicUsize> {
+    let staging = foreign_cache(f);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = calls.clone();
+    f.env.hooks.between_phases = Some(Arc::new(move |dir: &Path| {
+        if c.fetch_add(1, Ordering::SeqCst) == 0 || every_call {
+            fs::remove_dir_all(dir).unwrap();
+            copy_dir(&staging, dir);
+            rewrite(dir);
+        }
+    }));
+    calls
+}
+
+fn assert_real_tree_and_requested_marker(f: &Fx, key: &str, r: &SearchResponse) {
+    assert_eq!(hit_paths(r), ["a.txt"], "hits must come from the real tree");
+    assert_eq!(marker_of(&f.env, key), Some(requested_marker(&f.root)));
+}
+
+#[test]
+fn query_phase_rejects_a_cache_replaced_by_another_schema() {
+    let key_root = |f: &Fx| key_of(&f.root, &f.root, "english", &[]);
+
+    // A valid index of another tree, marked with the next schema version.
+    let mut f = fx(&[("a.txt", "needle")]);
+    let root = f.root.clone();
+    let calls = swap_in_foreign(&mut f, false, move |dir| {
+        set_marker(
+            dir,
+            &Marker {
+                schema_version: SCHEMA_VERSION + 1,
+                ..requested_marker(&root)
+            },
+        );
+    });
+    let r = search(&f.env, &req("needle")).unwrap();
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "the update phase ran twice"
+    );
+    assert_real_tree_and_requested_marker(&f, &key_root(&f), &r);
+
+    // The same replacement without any marker.
+    let mut f = fx(&[("a.txt", "needle")]);
+    let calls = swap_in_foreign(&mut f, false, |dir| {
+        fs::remove_file(dir.join(MARKER_FILE)).unwrap();
+    });
+    let r = search(&f.env, &req("needle")).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_real_tree_and_requested_marker(&f, &key_root(&f), &r);
+}
+
+#[test]
+fn query_phase_replacement_every_time_is_busy_and_leaves_no_foreign_dir() {
+    let mut f = fx(&[("a.txt", "needle")]);
+    let key = key_of(&f.root, &f.root, "english", &[]);
+    let root = f.root.clone();
+    let calls = swap_in_foreign(&mut f, true, move |dir| {
+        set_marker(
+            dir,
+            &Marker {
+                schema_version: SCHEMA_VERSION + 1,
+                ..requested_marker(&root)
+            },
+        );
+    });
+    let e = search(&f.env, &req("needle")).unwrap_err();
+    assert_eq!(e.code, Code::Busy);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    if live(&f.env, &key).exists() {
+        assert_eq!(marker_of(&f.env, &key), Some(requested_marker(&f.root)));
+    }
+    assert_absent_or_sound(&f.env, &f.root, &f.root, &key);
+}
+
+/// A directory with junk and no marker at the key of a plain search of the root.
+fn plant_markerless(f: &Fx) -> (String, PathBuf) {
+    let key = key_of(&f.root, &f.root, "english", &[]);
+    let dir = live(&f.env, &key);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("junk"), "x").unwrap();
+    (key, dir)
+}
+
+#[test]
+fn failed_populate_removes_a_markerless_directory() {
+    let mut f = fx(&[("a.txt", "needle")]);
+    let (key, dir) = plant_markerless(&f);
+    let normal = f.env.limits.deadline;
+    f.env.limits.deadline = Duration::ZERO;
+    let e = search(&f.env, &req("needle")).unwrap_err();
+    assert_eq!(e.code, Code::Timeout);
+    assert!(!dir.exists(), "a marker-less directory remains");
+
+    f.env.limits.deadline = normal;
+    let r = search(&f.env, &req("needle")).unwrap();
+    assert_eq!(hit_paths(&r), ["a.txt"]);
+    assert_eq!(marker_of(&f.env, &key), Some(requested_marker(&f.root)));
+}
+
+#[test]
+fn failed_populate_keeps_a_readable_old_schema_directory_and_the_next_search_rebuilds_it() {
+    let mut f = fx(&[("a.txt", "needle")]);
+    let key = key_of(&f.root, &f.root, "english", &[]);
+    plant(&f.env, &key, &f.root, 0, Some("{ not json"));
+    let normal = f.env.limits.deadline;
+    f.env.limits.deadline = Duration::ZERO;
+    let e = search(&f.env, &req("needle")).unwrap_err();
+    assert_eq!(e.code, Code::Timeout);
+    assert_eq!(marker_of(&f.env, &key).map(|m| m.schema_version), Some(0));
+    assert!(live(&f.env, &key).join("meta.json").exists());
+
+    f.env.limits.deadline = normal;
+    let r = search(&f.env, &req("needle")).unwrap();
+    assert_eq!(hit_paths(&r), ["a.txt"]);
+    assert_eq!(marker_of(&f.env, &key), Some(requested_marker(&f.root)));
+    let meta = fs::read_to_string(live(&f.env, &key).join("meta.json")).unwrap();
+    assert_ne!(meta, "{ not json", "the planted directory was not rebuilt");
+}
+
+#[test]
+fn failed_populate_does_not_wait_for_a_busy_lock() {
+    let mut f = fx(&[("a.txt", "needle")]);
+    let (_key, dir) = plant_markerless(&f);
+    let _holder = Holder::spawn(&f.env.layout.locks, &dir, "exclusive");
+    f.env.limits.deadline = Duration::from_millis(500);
+    let start = Instant::now();
+    let e = search(&f.env, &req("needle")).unwrap_err();
+    assert_eq!(e.code, Code::Busy);
+    assert!(
+        start.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        dir.join("junk").exists(),
+        "a directory under a held lock was removed"
+    );
+}
+
+#[test]
+fn jq_failure_still_enforces_the_budget() {
+    let files = [
+        ("a/one.txt", "needle alpha beta gamma"),
+        ("b/one.txt", "needle alpha beta gamma"),
+    ];
+    let mut f = fx(&files);
+    let key_a = key_of(&f.root, &f.root.join("a"), "english", &[]);
+    let key_b = key_of(&f.root, &f.root.join("b"), "english", &[]);
+    f.env.limits.cache_budget_bytes = one_cache_budget(&f);
+
+    search(&f.env, &req_dir("needle", "a")).unwrap();
+    assert!(live(&f.env, &key_a).join(MARKER_FILE).is_file());
+    std::thread::sleep(Duration::from_millis(50));
+    let e = search(
+        &f.env,
+        &SearchRequest {
+            jq: Some("error(\"x\")".to_string()),
+            ..req_dir("needle", "b")
+        },
+    )
+    .unwrap_err();
+    assert_eq!(e.code, Code::BadArgument, "{e}");
+    assert!(live(&f.env, &key_b).join(MARKER_FILE).is_file());
+    assert!(
+        !live(&f.env, &key_a).exists(),
+        "the budget was not enforced"
+    );
 }

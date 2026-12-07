@@ -27,7 +27,7 @@ use crate::file::{
 };
 use crate::jq::{run_jq, WorkerCommand};
 use crate::language::LanguageRef;
-use crate::layout::{cache_key, Layout, Marker, MARKER_FILE};
+use crate::layout::{cache_key, Layout, Marker};
 use crate::limits::Limits;
 use crate::lock::{self, Mode};
 use crate::query::parse_file_query;
@@ -142,32 +142,6 @@ fn language_name(language: LanguageRef) -> String {
         .unwrap_or_else(|| format!("{language:?}").to_lowercase())
 }
 
-/// The marker of the cache directory `dir`, `None` when it has none or it is unreadable.
-fn read_marker(dir: &Path) -> Option<Marker> {
-    let bytes = fs::read(dir.join(MARKER_FILE)).ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
-/// The sum of the file lengths below `dir`, symlinks not followed: the same
-/// figure `cache::evict` counts.
-fn dir_bytes(dir: &Path) -> u64 {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return 0;
-    };
-    let mut total = 0;
-    for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_dir() {
-            total += dir_bytes(&entry.path());
-        } else if let Ok(meta) = entry.metadata() {
-            total += meta.len();
-        }
-    }
-    total
-}
-
 /// A validated request: everything that can be checked without touching the disk.
 struct Prepared {
     selected: Selected,
@@ -271,12 +245,15 @@ fn run_update(
     })
 }
 
-/// After a failed update phase: if a directory sits at `<key>` without a marker
-/// equal to `marker` (a failed populate keeps an old mismatched or marker-less
-/// directory, `cache::acquire_cache` never returns its guard on an error), take
-/// the exclusive lock again and remove it. Best effort: the caller returns the
-/// error it already has.
-fn discard_unusable(env: &Env, key: &str, marker: &Marker, deadline: Instant) {
+/// After a failed update phase: if the directory at `<key>` has no readable
+/// marker, take the exclusive lock again and remove it. `cache::acquire_cache`
+/// keeps an old directory when its populate fails and returns no guard on an
+/// error, so a marker-less directory would otherwise stay at the key. A
+/// directory with a readable but different marker is left alone: the next
+/// `acquire_cache` rebuilds it, the query phase rejects it, and it may be the
+/// good cache of a binary with another schema version. Best effort: the caller
+/// returns the error it already has.
+fn discard_unusable(env: &Env, key: &str, deadline: Instant) {
     let live = env.layout.caches.join(key);
     if fs::symlink_metadata(&live).is_err() {
         return;
@@ -285,7 +262,25 @@ fn discard_unusable(env: &Env, key: &str, marker: &Marker, deadline: Instant) {
         return;
     };
     // Looked at under the lock: another process may have built a good cache.
-    if read_marker(&live).as_ref() != Some(marker) {
+    if cache::read_marker(&live).is_none() {
+        let _ = cache::remove_dir(&env.layout, key, guard);
+    }
+}
+
+/// After the query phase failed twice: nothing but this call's own cache may
+/// stay at `<key>`. Under the exclusive lock a directory whose marker is not
+/// `marker` (missing, unreadable or another configuration or schema version) is
+/// removed; it is a rebuildable cache that the next update phase would have
+/// replaced anyway. Best effort.
+fn discard_foreign(env: &Env, key: &str, marker: &Marker, deadline: Instant) {
+    let live = env.layout.caches.join(key);
+    if fs::symlink_metadata(&live).is_err() {
+        return;
+    }
+    let Ok(guard) = lock::acquire(&env.layout.locks, &live, Mode::Exclusive, deadline) else {
+        return;
+    };
+    if cache::read_marker(&live).as_ref() != Some(marker) {
         let _ = cache::remove_dir(&env.layout, key, guard);
     }
 }
@@ -306,7 +301,7 @@ fn update_phase(env: &Env, p: &Prepared, deadline: Instant) -> Result<PathBuf> {
             Ok(built) => built,
             Err(e) => {
                 if e.code != Code::Busy {
-                    discard_unusable(env, &p.key, &p.marker, deadline);
+                    discard_unusable(env, &p.key, deadline);
                 }
                 return Err(e);
             }
@@ -326,7 +321,7 @@ fn update_phase(env: &Env, p: &Prepared, deadline: Instant) -> Result<PathBuf> {
             Err(e) => return Err(e),
         }
     }
-    let bytes = dir_bytes(&live);
+    let bytes = cache::dir_size(&live);
     if bytes > env.limits.cache_budget_bytes {
         let _ = cache::remove_dir(&env.layout, &p.key, guard);
         return Err(PoreError::new(
@@ -357,7 +352,7 @@ enum Found {
 fn query_phase(env: &Env, p: &Prepared, live: &Path, deadline: Instant) -> Result<Option<Found>> {
     let guard = lock::acquire(&env.layout.locks, live, Mode::Shared, deadline)?;
     // `open_existing` never reads the marker, so the schema version is checked here.
-    if read_marker(live).as_ref() != Some(&p.marker) {
+    if cache::read_marker(live).as_ref() != Some(&p.marker) {
         return Ok(None);
     }
     let index = match FileIndex::open_existing(
@@ -379,6 +374,37 @@ fn query_phase(env: &Env, p: &Prepared, live: &Path, deadline: Instant) -> Resul
     drop(index);
     drop(guard);
     Ok(Some(found))
+}
+
+/// The response for what the query phase found, running the jq filter if any.
+fn build_response(env: &Env, p: &Prepared, found: Found) -> Result<SearchResponse> {
+    let root = lossy(&p.selected.root);
+    match (found, &p.jq) {
+        (Found::Hits(out), None) => Ok(SearchResponse::Hits {
+            root,
+            hits: out.hits,
+            truncated: out.truncated,
+        }),
+        (Found::Buckets(buckets), None) => Ok(SearchResponse::Buckets { root, buckets }),
+        (Found::Hits(out), Some(filter)) => {
+            let input = serde_json::to_value(&out.hits).map_err(|e| internal(e.to_string()))?;
+            let jq = run_jq(&env.jq, filter, &input, &env.limits.jq)?;
+            Ok(SearchResponse::Jq {
+                root,
+                results: jq.outputs,
+                truncated: out.truncated || jq.truncated,
+            })
+        }
+        (Found::Buckets(buckets), Some(filter)) => {
+            let input = serde_json::to_value(&buckets).map_err(|e| internal(e.to_string()))?;
+            let jq = run_jq(&env.jq, filter, &input, &env.limits.jq)?;
+            Ok(SearchResponse::Jq {
+                root,
+                results: jq.outputs,
+                truncated: jq.truncated,
+            })
+        }
+    }
 }
 
 /// Search the workspace (spec 5 `pore_search`, 6.6).
@@ -403,7 +429,7 @@ pub fn search(env: &Env, req: &SearchRequest) -> Result<SearchResponse> {
             Some(found) => break (live, found),
             None if !retried => retried = true,
             None => {
-                discard_unusable(env, &p.key, &p.marker, deadline);
+                discard_foreign(env, &p.key, &p.marker, deadline);
                 return Err(PoreError::new(
                     Code::Busy,
                     "the cache was removed by another process between the update and the query \
@@ -413,38 +439,13 @@ pub fn search(env: &Env, req: &SearchRequest) -> Result<SearchResponse> {
         }
     };
 
-    let root = lossy(&p.selected.root);
-    let response = match (found, &p.jq) {
-        (Found::Hits(out), None) => SearchResponse::Hits {
-            root,
-            hits: out.hits,
-            truncated: out.truncated,
-        },
-        (Found::Buckets(buckets), None) => SearchResponse::Buckets { root, buckets },
-        (Found::Hits(out), Some(filter)) => {
-            let input = serde_json::to_value(&out.hits).map_err(|e| internal(e.to_string()))?;
-            let jq = run_jq(&env.jq, filter, &input, &env.limits.jq)?;
-            SearchResponse::Jq {
-                root,
-                results: jq.outputs,
-                truncated: out.truncated || jq.truncated,
-            }
-        }
-        (Found::Buckets(buckets), Some(filter)) => {
-            let input = serde_json::to_value(&buckets).map_err(|e| internal(e.to_string()))?;
-            let jq = run_jq(&env.jq, filter, &input, &env.limits.jq)?;
-            SearchResponse::Jq {
-                root,
-                results: jq.outputs,
-                truncated: jq.truncated,
-            }
-        }
-    };
+    let response = build_response(env, &p, found);
 
+    // Also when the jq run failed: the cache was built or used, so the budget holds.
     cache::touch(&live);
     let _ = cache::evict(&env.layout, env.limits.cache_budget_bytes, &p.key);
     let _ = cache::sweep(&env.layout);
-    Ok(response)
+    response
 }
 
 /// The caches of the root `dir` selects, as listed (`dir` selects the root and
