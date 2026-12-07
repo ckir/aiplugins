@@ -1019,7 +1019,10 @@ impl FileIndex {
             };
             let size = serde_json::to_vec(&hit).map_err(internal)?.len();
             let separator = usize::from(!hits.is_empty());
-            if size > self.limits.max_output_bytes {
+            // The two brackets of the array count: a hit that cannot fit even as
+            // the only one would otherwise reach the `break` below and blank the
+            // result.
+            if size.saturating_add(2) > self.limits.max_output_bytes {
                 // Over the budget on its own: skipped, so that it cannot take the
                 // smaller hits after it down with it.
                 truncated = true;

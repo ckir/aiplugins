@@ -120,6 +120,15 @@ pub fn select(roots: &[PathBuf], dir: Option<&str>) -> Result<Selected> {
         });
     };
     let given = Path::new(dir);
+    // `C:foo` is neither absolute nor relative on Windows: joining it replaces
+    // the first root and canonicalizing it reads the process directory of drive C,
+    // not the first root. Refused the way an outside path is.
+    if !given.is_absolute() && matches!(given.components().next(), Some(Component::Prefix(_))) {
+        return Err(PoreError::new(
+            Code::OutsideRoots,
+            format!("dir `{dir}` is outside every root"),
+        ));
+    }
     let joined = if given.is_absolute() {
         given.to_path_buf()
     } else {
@@ -184,7 +193,14 @@ fn resolve(path: &Path) -> (PathBuf, bool) {
                             prefix = real;
                             continue;
                         }
-                        Err(_) => exists = false,
+                        // A link that cannot be resolved (dangling, a loop, no
+                        // permission) has no known target, so it cannot be placed
+                        // inside a root. Returning an empty path makes it fall
+                        // outside every root whether or not its target exists;
+                        // otherwise a missing target would answer NotFound and an
+                        // existing one OutsideRoots, which probes paths outside
+                        // the roots through a link planted in the workspace.
+                        Err(_) => return (PathBuf::new(), false),
                     }
                 } else {
                     exists = false;

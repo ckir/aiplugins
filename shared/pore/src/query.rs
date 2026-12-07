@@ -26,7 +26,14 @@ pub const MAX_QUERY_NESTING: usize = 8;
 
 /// Rejects a query that is too long or nests brackets too deeply, without
 /// echoing the query. Nesting is the most `(`, `[` or `{` open at once, counted
-/// lexically outside double-quoted segments; a stray closer never goes below zero.
+/// lexically over the whole text, quotes included; a stray closer never goes
+/// below zero.
+///
+/// Quotes are deliberately not tracked. Tantivy also reads `\"`, `'"'` and
+/// `field:/"/` without opening a phrase, so a lexer that hides brackets after a
+/// `"` can be made to hide them while Tantivy still nests (measured: 17
+/// levels behind `\"` parsed for 2 s). Counting every bracket can only
+/// over-count, which errs on the side of refusing.
 fn check_limits(text: &str) -> Result<()> {
     if text.len() > MAX_QUERY_BYTES {
         return Err(PoreError::new(
@@ -35,19 +42,8 @@ fn check_limits(text: &str) -> Result<()> {
         ));
     }
     let (mut depth, mut max_depth) = (0usize, 0usize);
-    let (mut quoted, mut escaped) = (false, false);
     for c in text.chars() {
-        if quoted {
-            match (escaped, c) {
-                (true, _) => escaped = false,
-                (false, '\\') => escaped = true,
-                (false, '"') => quoted = false,
-                _ => {}
-            }
-            continue;
-        }
         match c {
-            '"' => quoted = true,
             '(' | '[' | '{' => {
                 depth += 1;
                 max_depth = max_depth.max(depth);

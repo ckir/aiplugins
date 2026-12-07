@@ -236,8 +236,13 @@ pub fn create_index<
     let mut ret_meta: Option<T> = None;
     let metafile = cache_dir.as_ref().map(|p| p.as_ref().join(METADATA_FILE));
     if metafile.as_deref().is_some_and(Path::exists) {
-        let meta_res = serde_json::from_str::<T>(&fs::read_to_string(metafile.unwrap())?);
-        if let Ok(meta) = meta_res {
+        // Unreadable metadata (a read error, bytes that are not UTF-8) is treated
+        // like corrupt JSON: no metadata, so the caller rebuilds or reports an
+        // incompatible index instead of failing for good.
+        let meta_res = fs::read(metafile.unwrap())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<T>(&bytes).ok());
+        if let Some(meta) = meta_res {
             // Only reuse existing metadata when the config hasn't changed.
             if meta.config() == config {
                 ret_meta = Some(meta);

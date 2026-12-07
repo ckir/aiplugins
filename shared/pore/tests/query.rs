@@ -123,10 +123,24 @@ fn overlong_query_is_refused_without_echo() {
     assert!(parse_file_query(&LanguageRef::English, &"a".repeat(4096)).is_ok());
 }
 
+/// Quotes are not tracked: Tantivy reads `\"`, `'"'` and `field:/"/` without
+/// opening a phrase, so brackets after them still nest (capstone r1, M1: 17
+/// levels behind `\"` parsed for 2 s). Every bracket counts, quoted or not.
 #[test]
-fn parentheses_inside_a_quoted_phrase_do_not_count() {
+fn brackets_count_wherever_a_quote_appears() {
+    for prefix in ["\\\" ", "'\"' ", "contents:/\"/ ", "\"x\" \""] {
+        let started = std::time::Instant::now();
+        let err = bad(&format!("{prefix}{}", nested(17)));
+        assert_eq!(err.code, Code::BadArgument, "{prefix}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "{prefix}"
+        );
+    }
     let text = format!("\"{}\"", "(".repeat(20));
-    assert!(parse_file_query(&LanguageRef::English, &text).is_ok());
+    assert_eq!(bad(&text).code, Code::BadArgument);
+    let shallow = format!("\"{}\"", "(".repeat(8));
+    assert!(parse_file_query(&LanguageRef::English, &shallow).is_ok());
 }
 
 #[test]

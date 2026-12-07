@@ -1234,3 +1234,97 @@ fn jq_failure_still_enforces_the_budget() {
         "the budget was not enforced"
     );
 }
+
+/// Capstone r1, S1 and C1: a cache whose metadata is not UTF-8 is rebuilt by the
+/// next call, and a status call skips it instead of failing.
+#[test]
+fn non_utf8_metadata_is_rebuilt_not_fatal() {
+    let f = fx(&[("a.txt", "needle here")]);
+    let key = key_of(&f.root, &f.root, "english", &[]);
+    search(&f.env, &req("needle")).unwrap();
+    let meta = live(&f.env, &key).join(METADATA_FILE);
+    fs::write(&meta, [0xffu8, 0xfe, 0x00]).unwrap();
+    index_status(&f.env, None).unwrap();
+    let r = search(&f.env, &req("needle")).unwrap();
+    assert_eq!(hit_paths(&r), vec!["a.txt".to_string()]);
+    let again = search(&f.env, &req("needle")).unwrap();
+    assert_eq!(hit_paths(&again), vec!["a.txt".to_string()]);
+}
+
+/// Capstone r1, C1: an existing cache that cannot be opened is purged, so the
+/// call after the failing one rebuilds instead of failing the same way for good.
+/// The trigger: Tantivy's `meta.json` is corrupt (so the open wipes the cache)
+/// while the directory refuses writes (so the wipe fails).
+#[cfg(unix)]
+#[test]
+fn unopenable_existing_cache_is_purged() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fx(&[("a.txt", "needle here")]);
+    let key = key_of(&f.root, &f.root, "english", &[]);
+    search(&f.env, &req("needle")).unwrap();
+    let dir = live(&f.env, &key);
+    fs::write(dir.join("meta.json"), b"not json").unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let first = search(&f.env, &req("needle"));
+    // Let the fixture be deleted whatever happened to the directory.
+    fn open_up(dir: &Path) {
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o755));
+        if let Ok(rd) = fs::read_dir(dir) {
+            for e in rd.flatten() {
+                if e.path().is_dir() {
+                    open_up(&e.path());
+                }
+            }
+        }
+    }
+    let second = search(&f.env, &req("needle"));
+    open_up(&f.base);
+    assert!(
+        first.is_err(),
+        "the failing open was not reproduced, so this test pins nothing"
+    );
+    assert!(second.is_ok(), "second: {:?}", second.map(|_| ()));
+}
+
+/// Capstone r1, P1: a term of another field (`ext:rs`) adds no lines to the
+/// contents.
+#[test]
+fn terms_of_other_fields_add_no_lines() {
+    let mut body = String::new();
+    for i in 0..25 {
+        body.push_str(&format!("line {i} rs here\n"));
+    }
+    body.push_str("contains actualneedle\n");
+    let f = fx(&[("main.rs", &body)]);
+    let r = search(&f.env, &req("ext:rs AND actualneedle")).unwrap();
+    let hit = &as_json(&r)["hits"][0];
+    let lines = hit["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "{hit}");
+    assert_eq!(lines[0]["number"], 26);
+}
+
+/// Capstone r1, P2: a first hit that fits `max_output_bytes` only without the
+/// two brackets of the array is skipped, and the smaller hit after it stays.
+#[test]
+fn a_hit_within_two_bytes_of_the_budget_is_skipped_not_fatal() {
+    let mut f = fx(&[
+        (
+            "a.txt",
+            "needle needle needle needle\nneedle line two\nneedle three\n",
+        ),
+        ("b.txt", "needle"),
+    ]);
+    let full = search(&f.env, &req("needle")).unwrap();
+    let SearchResponse::Hits { hits, .. } = &full else {
+        panic!("hits expected")
+    };
+    // The score is an f32 in the struct and an f64 in a Value, so measure the
+    // size from the struct, as the engine does.
+    let size = serde_json::to_vec(&hits[0]).unwrap().len();
+    for max in [size, size + 1] {
+        f.env.limits.max_output_bytes = max;
+        let r = search(&f.env, &req("needle")).unwrap();
+        assert_eq!(hit_paths(&r), vec!["b.txt".to_string()], "max {max}");
+        assert!(truncated(&r), "max {max}");
+    }
+}

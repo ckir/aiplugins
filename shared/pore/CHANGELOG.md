@@ -30,6 +30,13 @@ All notable changes to the `pore` engine crate are documented here.
   token of 40 bytes or more, a line of a hit is cut at 2000 bytes and a hit over the output
   budget on its own is skipped, the jq child starts with an empty environment, and a Windows
   `dir` keeps its drive or share.
+- Fixes found in the AGY-CAPSTONE (round 1): the bracket-nesting cap counts every bracket,
+  quoted or not (quotes hid brackets from it while Tantivy still nested, 17 levels took 2 s);
+  a cache whose metadata is not UTF-8 is rebuilt and an existing cache that cannot be opened
+  is purged instead of failing every later call; a term of another field (`ext:rs`) no longer
+  adds lines to a hit; a hit within two bytes of the output budget no longer blanks the
+  result; a link planted in the workspace no longer tells whether its target exists, and a
+  drive-relative Windows `dir` (`C:foo`) is refused.
 - Measurements on Linux for index time and memory, regex cost and the final limits, recorded in
   spec section 14. Windows and macOS are not measured.
 

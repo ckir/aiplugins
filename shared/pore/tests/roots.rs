@@ -172,6 +172,27 @@ fn symlink_out_of_root_is_outside_roots() {
     assert_eq!(e.code, Code::OutsideRoots);
 }
 
+/// A link planted in the workspace must not tell whether its target exists:
+/// both a link to an existing outside directory and a dangling one are outside
+/// every root (capstone r1, B1).
+#[cfg(unix)]
+#[test]
+fn dangling_and_outside_links_answer_alike() {
+    let root = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("exists")).unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("no-such-target"),
+        root.path().join("dangling"),
+    )
+    .unwrap();
+    let roots = vec![canon(root.path())];
+    for dir in ["exists", "dangling", "dangling/sub"] {
+        let e = select(&roots, Some(dir)).unwrap_err();
+        assert_eq!(e.code, Code::OutsideRoots, "{dir}");
+    }
+}
+
 #[test]
 fn missing_dir_is_not_found() {
     let a = TempDir::new().unwrap();
@@ -230,4 +251,18 @@ fn outside_roots_message_does_not_print_the_resolved_target() {
         "{}",
         e.message
     );
+}
+
+/// `C:foo` is drive-relative: it would resolve against the process directory of
+/// drive C, not the first root (capstone r1, B2). Compile-checked on Linux; the
+/// Windows run is the CI job.
+#[cfg(windows)]
+#[test]
+fn drive_relative_dir_is_outside_roots() {
+    let root = TempDir::new().unwrap();
+    let roots = vec![canon(root.path())];
+    for dir in ["C:foo", "Z:foo\\bar"] {
+        let e = select(&roots, Some(dir)).unwrap_err();
+        assert_eq!(e.code, Code::OutsideRoots, "{dir}");
+    }
 }

@@ -89,7 +89,15 @@ pub fn get_search_results(
         position_map.insert(result.address, BinaryHeap::new());
     }
     let mut terms = Vec::new();
-    query.query_terms(&mut |term, _| terms.push(term.clone()));
+    // Only terms of the contents field: `read_postings` looks a term up by its
+    // value alone, so a term of another field (`ext:rs`) would match the same
+    // token in the contents and add lines the query never asked for.
+    let contents = *index.contents();
+    query.query_terms(&mut |term, _| {
+        if term.field() == contents {
+            terms.push(term.clone());
+        }
+    });
     // this buffer will be used to request for positions
     let mut positions: Vec<u32> = Vec::with_capacity(100);
     for (segment_ord, segment_reader) in searcher.segment_readers().iter().enumerate() {

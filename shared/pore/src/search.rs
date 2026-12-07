@@ -308,7 +308,16 @@ fn update_phase(env: &Env, p: &Prepared, deadline: Instant) -> Result<PathBuf> {
         };
     if !populated {
         // A cache this call just built was fully indexed by `populate`.
-        let mut index = FileIndex::open(root, dir, Some(&live), &p.config, &env.limits)?;
+        let mut index = match FileIndex::open(root, dir, Some(&live), &p.config, &env.limits) {
+            Ok(index) => index,
+            Err(e) => {
+                // A cache that cannot be opened would fail every later call the
+                // same way; nothing was written, so purge it and let the next
+                // call rebuild.
+                let _ = cache::remove_dir(&env.layout, &p.key, guard);
+                return Err(e);
+            }
+        };
         match run_update(env, &mut index, p.rebuild, deadline) {
             Ok(_) => drop(index),
             // Busy: the writer was never opened, so nothing was written.
