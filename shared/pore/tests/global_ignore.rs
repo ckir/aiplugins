@@ -60,11 +60,19 @@ fn the_global_gitignore_applies_and_a_repository_gitignore_outranks_it() {
     write(&repo.join(".gitignore"), "!b.log\n");
     assert_eq!(walked(&repo), vec!["a.txt", "b.log"]);
 
-    // Known limitation (README): the global file outranks `info/exclude` here, the
-    // inverse of git, so a global `!` line can bring back a file `info/exclude` ignores.
-    write(&home.join("xdg/git/ignore"), "!secret.txt\n");
+    // A global `!` line does not bring back a file `info/exclude` ignores (git ranks
+    // `info/exclude` above the global file).
+    write(&home.join("xdg/git/ignore"), "!secret.txt\n!secrets/\n");
     write(&repo.join(".gitignore"), "");
-    write(&repo.join(".git/info/exclude"), "secret.txt\n");
+    write(&repo.join(".git/info/exclude"), "secret.txt\nsecrets/\n");
     write(&repo.join("secret.txt"), "s");
-    assert!(walked(&repo).contains(&"secret.txt".to_string()));
+    write(&repo.join("secrets/key.txt"), "k");
+    assert_eq!(walked(&repo), vec!["a.txt", "b.log", "sub/c.log"]);
+
+    // Known limitation (README): the converse over-excludes: a global rule that
+    // ignores a file `info/exclude` re-includes (git yields it) wins here.
+    write(&home.join("xdg/git/ignore"), "*.log\n");
+    write(&repo.join(".git/info/exclude"), "!keep.log\n");
+    write(&repo.join("keep.log"), "k");
+    assert!(!walked(&repo).contains(&"keep.log".to_string()));
 }

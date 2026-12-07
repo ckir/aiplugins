@@ -83,17 +83,17 @@ macOS.
   names, does not end that scope, so a nested repository over-excludes with the parent's rules
   (pinned by tests). The repository's `info/exclude` is read for a `gitdir:` file too (a
   relative path is relative to the repository root; no `commondir` means the git directory
-  itself). Known limitation: at the repository root the user's global gitignore outranks
-  `info/exclude` (git ranks it lower), so a global `!` line can bring back a file `info/exclude`
-  ignores, and a global rule can ignore a file a `!` line of `info/exclude` re-includes; both
-  need the user's own global file to contradict the repository's. A `!` line of a child
+  itself). Over-exclusion, never under: a global rule that ignores a file a `!` line
+  of `info/exclude` re-includes still ignores it (git keeps the file), and for a `dir` below the
+  repository root a `!` line of a `.gitignore` inside the walk cannot undo a global rule. A `!` line of a child
   `.gitignore` undoes a parent's rule as in git when both files are inside the walk or both
   are above it; when the parent's rule is above the walk root and the child is at or below it
   (`dir` below the repository root), the parent's rule stays, so `dir` can omit a file that
   a walk from the repository root indexes (over-exclusion). A directory that a rule above
   the walk root ignores makes everything below it ignored, as in git. For the same reason a
   `!` line of a repository `.gitignore` above the walk root does not undo a rule of the
-  user's global gitignore for a `dir` below the repository root. Case-insensitive matching is
+  user's global gitignore for a `dir` below the repository root (rules of the global file are
+  anchored at the repository root, as git does). Case-insensitive matching is
   not enabled, so on a case-insensitive file system a rule can miss a name that differs only in
   case (not measured on Windows or macOS).
 - `truncated` can be false when a full candidate window (4 x (limit + 1), at most 1000) is

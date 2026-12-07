@@ -121,6 +121,12 @@ struct AncestorIgnores {
     /// Deepest first.
     matchers: Vec<Gitignore>,
     exclude: Option<Gitignore>,
+    /// The user's global gitignore, rooted at the repository, lowest rank. The crate
+    /// roots its own global matcher at the process directory, so an anchored global
+    /// rule (`/a/*.txt`) would not match from a walk below the repository root; there
+    /// the crate's global is off and this one stands in (capstone r8, differential). A
+    /// `!` line of a `.gitignore` inside the walk cannot undo it: over-exclusion.
+    global: Gitignore,
     /// The walk root, or a directory between it and the repository root, is itself
     /// ignored by a shallower rule: git then ignores everything below it and no
     /// deeper `!` line can re-include a file (capstone r6, BS-1).
@@ -142,6 +148,7 @@ impl AncestorIgnores {
             root: canonical_root.to_path_buf(),
             matchers,
             exclude: git_exclude_file(repo_root).map(|file| load_ignore_file(repo_root, &file)),
+            global: GitignoreBuilder::new(repo_root).build_global().0,
             blocked: false,
         };
         this.blocked = canonical_root
@@ -153,9 +160,14 @@ impl AncestorIgnores {
 
     /// What the rules say about `path` itself: `Some(true)` ignored, `Some(false)`
     /// whitelisted, `None` silent. The deepest matcher that has an opinion wins,
-    /// then `info/exclude`; a matcher rooted at `path` or below it has none.
+    /// then `info/exclude`, then the global gitignore; a matcher rooted at `path` or below it has none.
     fn decide(&self, path: &Path, is_dir: bool) -> Option<bool> {
-        for matcher in self.matchers.iter().chain(self.exclude.iter()) {
+        for matcher in self
+            .matchers
+            .iter()
+            .chain(self.exclude.iter())
+            .chain(std::iter::once(&self.global))
+        {
             if !path.starts_with(matcher.path()) || path == matcher.path() {
                 continue;
             }
@@ -289,8 +301,8 @@ pub fn narrowed_walker(
     // `gitdir:` against the process directory and misses a submodule's file. At the
     // repository root the file goes to the crate as an explicit ignore file, which
     // ranks below every `.gitignore` as git does, but also below the global
-    // gitignore, which git ranks lower (a global `!` line can then bring back a file
-    // `info/exclude` ignores: known limitation, README); below the root the ancestors'
+    // gitignore, which git ranks lower (the guard below drops what a global `!` line
+    // would bring back; the converse over-excludes, README); below the root the ancestors'
     // `.gitignore` files and the file are applied by `AncestorIgnores`, in git's
     // order, and ANDed with the crate's walk of the subtree.
     let at_root = matches!((&canonical, repo_root), (Some(root), Some(repo)) if root == repo);
@@ -298,14 +310,38 @@ pub fn narrowed_walker(
         (Some(root), Some(repo)) if root != repo => Some(AncestorIgnores::load(root, repo)),
         _ => None,
     };
+    // At the root, `info/exclude` is the crate's lowest-ranked explicit ignore file,
+    // below the global gitignore (git ranks it above). The one case that is unsafe: a
+    // global `!` line brings back a file `info/exclude` ignores. This guard drops it
+    // (capstone r8, BS-1); the converse (a global rule that ignores a file `info/exclude`
+    // re-includes) and a `.gitignore` `!` line in the same layout over-exclude, which is
+    // the safe direction.
+    let root_exclude = match (at_root, repo_root) {
+        (true, Some(repo)) => git_exclude_file(repo).map(|file| {
+            (
+                load_ignore_file(walk_root, &file),
+                GitignoreBuilder::new(walk_root).build_global().0,
+                file,
+            )
+        }),
+        _ => None,
+    };
+    let root_guard = root_exclude
+        .as_ref()
+        .map(|(exclude, global, _)| (exclude.clone(), global.clone()));
+    let ancestors_none = ancestors.is_none();
     let walk_root_owned = walk_root.to_path_buf();
     let mut builder = WalkBuilder::new(walk_root);
+    // The crate's global matcher and explicit ignore files are anchored at its
+    // current directory, which must be the root as the walker spells it (a symlinked
+    // or relative root is not the canonical one, capstone r8, BS-2).
+    builder.current_dir(walk_root);
     builder
         .hidden(true)
         // A `.ignore` whitelist line (`!secret.txt`) overrides `.gitignore`, so a file
         // in an untrusted tree could bring a gitignored file into the index.
         .ignore(false)
-        .git_global(true)
+        .git_global(ancestors_none)
         .git_ignore(true)
         .git_exclude(false)
         .parents(repo_root.is_none())
@@ -315,6 +351,12 @@ pub fn narrowed_walker(
         .filter_entry(move |entry| {
             !is_hidden_entry(entry)
                 && keep(entry)
+                && root_guard.as_ref().is_none_or(|(exclude, global)| {
+                    let dir = entry.file_type().is_some_and(|t| t.is_dir());
+                    entry.depth() == 0
+                        || !(exclude.matched(entry.path(), dir).is_ignore()
+                            && global.matched(entry.path(), dir).is_whitelist())
+                })
                 && ancestors.as_ref().is_none_or(|a| {
                     entry.depth() == 0
                         || entry
@@ -325,15 +367,8 @@ pub fn narrowed_walker(
                             })
                 })
         });
-    if let (true, Some(repo)) = (at_root, repo_root) {
-        if let Some(file) =
-            git_exclude_file(repo).filter(|f| f.metadata().is_ok_and(|m| m.is_file()))
-        {
-            // Explicit ignore files are anchored at the walker's current directory,
-            // which must be the root as the walker spells it: a symlinked or relative
-            // root is not the canonical one, and the paths it yields would not strip
-            // (capstone r8, BS-2).
-            builder.current_dir(walk_root);
+    if let Some((_, _, file)) = root_exclude {
+        if file.metadata().is_ok_and(|m| m.is_file()) {
             let _ = builder.add_ignore(file);
         }
     }

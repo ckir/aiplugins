@@ -81,7 +81,7 @@ fn git(repo: &Path, args: &[&str]) -> Option<Vec<u8>> {
         .current_dir(repo)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("XDG_CONFIG_HOME", repo.join("no-xdg"))
+        .env("XDG_CONFIG_HOME", std::env::var("XDG_CONFIG_HOME").unwrap())
         .output()
         .ok()?;
     out.status.success().then_some(out.stdout)
@@ -92,9 +92,15 @@ fn write(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
 }
 
-fn rule_lines(rng: &mut Rng) -> String {
+fn rule_lines(rng: &mut Rng, negations: bool) -> String {
     let n = 1 + rng.below(3);
-    let lines: Vec<&str> = (0..n).map(|_| RULES[rng.below(RULES.len())]).collect();
+    let mut lines: Vec<&str> = Vec::new();
+    while lines.len() < n {
+        let rule = RULES[rng.below(RULES.len())];
+        if negations || !rule.starts_with('!') {
+            lines.push(rule);
+        }
+    }
     lines.join("\n") + "\n"
 }
 
@@ -103,7 +109,9 @@ fn hidden(rel: &str) -> bool {
 }
 
 /// A layout under `repo` (already `git init`ed); returns a description for failures.
-fn build(rng: &mut Rng, repo: &Path) -> (String, Vec<String>, Vec<String>) {
+/// Also returns whether both a global gitignore and an `info/exclude` exist (then a
+/// `.gitignore` `!` line can over-exclude at the root: documented).
+fn build(rng: &mut Rng, repo: &Path) -> (String, Vec<String>, Vec<String>, bool) {
     let mut desc = String::new();
     let mut jj = Vec::new();
     let mut dirs = vec![String::new()];
@@ -125,7 +133,7 @@ fn build(rng: &mut Rng, repo: &Path) -> (String, Vec<String>, Vec<String>) {
             }
         }
         if rng.chance(55) {
-            let text = rule_lines(rng);
+            let text = rule_lines(rng, true);
             let rel = if d.is_empty() {
                 ".gitignore".to_string()
             } else {
@@ -143,12 +151,26 @@ fn build(rng: &mut Rng, repo: &Path) -> (String, Vec<String>, Vec<String>) {
             }
         }
     }
+    // The global gitignore: `info/exclude` outranks it in git, so with a global file the
+    // exclude carries no `!` line (a global rule that ignores what `info/exclude`
+    // re-includes over-excludes at the root, documented).
+    let global = rng.chance(35);
+    let xdg = PathBuf::from(std::env::var("XDG_CONFIG_HOME").unwrap()).join("git/ignore");
+    if global {
+        let text = rule_lines(rng, true);
+        write(&xdg, &text);
+        desc += &format!("global ignore: {text:?}\n");
+    } else {
+        let _ = fs::remove_file(&xdg);
+    }
+    let mut both = false;
     if rng.chance(40) {
-        let text = rule_lines(rng);
+        both = global;
+        let text = rule_lines(rng, !global);
         write(&repo.join(".git/info/exclude"), &text);
         desc += &format!("info/exclude: {text:?}\n");
     }
-    (desc, dirs, jj)
+    (desc, dirs, jj, both)
 }
 
 fn expected(repo: &Path) -> BTreeSet<String> {
@@ -196,7 +218,7 @@ fn the_walker_never_yields_a_file_git_ignores() {
         let repo: PathBuf = fs::canonicalize(tmp.path()).unwrap();
         git(&repo, &["init", "-q"]).expect("git init");
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let (desc, dirs, jj) = build(&mut rng, &repo);
+        let (desc, dirs, jj, both) = build(&mut rng, &repo);
         let want = expected(&repo);
         for scope_dir in &dirs {
             // A `.jj` at or above a selected root below the repository makes that
@@ -254,7 +276,7 @@ fn the_walker_never_yields_a_file_git_ignores() {
                 let missing: Vec<&&String> =
                     want_here.iter().filter(|p| !got.contains(**p)).collect();
                 if !missing.is_empty() {
-                    if dir.is_empty() {
+                    if dir.is_empty() && !both {
                         over_excluded_at_root
                             .push(format!("seed {seed}: misses {missing:?}\n{desc}"));
                     } else {

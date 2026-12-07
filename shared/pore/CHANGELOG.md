@@ -70,8 +70,9 @@ All notable changes to the `pore` engine crate are documented here.
   generated layouts (2000 checked: no file git ignores is yielded; equal sets at the repository
   root, with no global gitignore). Round 8: `info/exclude` is anchored at the root as the walker
   spells it (a symlinked root lost its anchored rules), a FIFO `.git` or `commondir` no longer
-  blocks the walk, a test covers the global gitignore; known limitation: the global gitignore
-  outranks `info/exclude` at the repository root.
+  blocks the walk, the global gitignore is anchored at the repository root and covered by tests
+  and by the differential test (a global `!` line no longer brings back a file `info/exclude`
+  ignores; over-exclusion remains where a global rule ignores what `info/exclude` re-includes).
 
 ### Changed
 
