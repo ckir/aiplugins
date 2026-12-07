@@ -307,6 +307,22 @@ fn a_filter_output_equal_to_a_status_line_is_still_an_output() {
     assert!(!out.truncated);
 }
 
+/// The child starts with an empty environment (spec 14: nothing of the server's
+/// environment reaches the filter's process).
+#[test]
+fn the_child_does_not_inherit_the_parent_environment() {
+    std::env::set_var("PORE_TEST_LEAK", "1");
+    let out = run_jq(
+        &worker_mode("--test-refuse-leaked-env"),
+        ".",
+        &json!(5),
+        &limits(),
+    );
+    std::env::remove_var("PORE_TEST_LEAK");
+    let out = out.expect("the worker saw the parent's environment");
+    assert_eq!(out.outputs, vec![json!(5)]);
+}
+
 #[test]
 fn a_stream_without_a_status_line_is_jq_failed() {
     let err = run_jq(

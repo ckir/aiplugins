@@ -166,15 +166,23 @@ pub fn run_jq_with_child(
     let request = protocol::encode_request(filter, &input_json);
     drop(input_json);
 
-    let mut child = match Command::new(&worker.program)
+    let mut command = Command::new(&worker.program);
+    command
         .args(&worker.args)
         .arg(limits.memory_bytes.to_string())
         .args(&worker.extra_args)
+        // The filter's process gets none of the server's environment; a later
+        // function that reads the environment would otherwise see its variables.
+        .env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    {
+        .stderr(Stdio::null());
+    // Windows cannot start a process without `SystemRoot`.
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
+    let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => {
             return (

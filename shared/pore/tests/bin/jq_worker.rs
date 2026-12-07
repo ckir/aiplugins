@@ -15,6 +15,8 @@
 //! - `--test-exit-early`: exit at once without reading stdin.
 //! - `--test-report-core-limit`: run the worker's setup, print the core-file
 //!   size limit that results and exit (unix).
+//! - `--test-refuse-leaked-env`: exit with status 7 when the variable
+//!   `PORE_TEST_LEAK` is set, otherwise run as the normal worker.
 //! - `--test-stall-after-status`: read the request, write a `done` status
 //!   line, then sleep with stdout open.
 
@@ -32,6 +34,12 @@ fn main() {
             std::process::exit(pore::jq::worker_main_with(memory_bytes, true))
         }
         Some("--test-exit-early") => std::process::exit(0),
+        Some("--test-refuse-leaked-env") => {
+            if std::env::var_os("PORE_TEST_LEAK").is_some() {
+                std::process::exit(7);
+            }
+            std::process::exit(pore::jq::worker_main(memory_bytes))
+        }
         #[cfg(unix)]
         Some("--test-report-core-limit") => {
             if pore::jq::worker_setup(memory_bytes).is_err() {
