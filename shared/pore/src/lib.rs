@@ -15,6 +15,7 @@ pub mod cache;
 pub mod common;
 pub mod error;
 pub mod file;
+pub mod jq;
 pub mod language;
 pub mod layout;
 pub mod limits;
