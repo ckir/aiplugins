@@ -129,8 +129,12 @@ pub fn select(roots: &[PathBuf], dir: Option<&str>) -> Result<Selected> {
     // - `C:foo`, which is neither absolute nor relative on Windows: joining it
     //   replaces the first root and canonicalizing it reads the process directory
     //   of drive C, not the first root.
-    let drive_relative =
-        !given.is_absolute() && matches!(given.components().next(), Some(Component::Prefix(_)));
+    // - `\other`, a root without a drive: joining it keeps only the drive of the
+    //   first root and drops its directories (`std` `PathBuf::push`, a path "has a
+    //   root but no prefix"). `has_root` is true only for an absolute path on Unix,
+    //   so this never fires there.
+    let drive_relative = !given.is_absolute()
+        && (given.has_root() || matches!(given.components().next(), Some(Component::Prefix(_))));
     if drive_relative
         || given
             .components()
@@ -178,9 +182,10 @@ pub fn select(roots: &[PathBuf], dir: Option<&str>) -> Result<Selected> {
 
 /// Resolve an absolute path component by component without failing on a
 /// missing one: an existing component is replaced by its canonical form (which
-/// follows symlinks); once a component is missing, or cannot be resolved, the
-/// rest is applied lexically (`..` pops, a name appends). Returns the resolved
-/// path and whether every component existed.
+/// follows symlinks); once a component is missing the rest is appended
+/// lexically, and a link that cannot be resolved makes the whole path
+/// unplaceable. `select` has already refused `..`. Returns the resolved path and
+/// whether every component existed.
 fn resolve(path: &Path) -> (PathBuf, bool) {
     let mut prefix = PathBuf::new();
     let mut exists = true;

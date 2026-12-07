@@ -1355,3 +1355,70 @@ fn an_overflowing_boost_gives_a_finite_score() {
     let score = &as_json(&r)["hits"][0]["score"];
     assert!(score.is_number(), "{score}");
 }
+
+/// Capstone r3, BS-1: glob patterns are compiled before any deadline applies, so
+/// their count and size are bounded, and a refused list creates nothing.
+#[test]
+fn oversize_glob_lists_are_bad_argument_and_create_nothing() {
+    let f = fx(&[("a.txt", "needle")]);
+    let too_many: Vec<String> = (0..=pore::visibility::MAX_GLOB_PATTERNS)
+        .map(|i| format!("*.ext{i}"))
+        .collect();
+    let too_long = vec!["*a".repeat(pore::visibility::MAX_GLOB_BYTES)];
+    for glob in [too_many, too_long] {
+        let e = search(
+            &f.env,
+            &SearchRequest {
+                glob,
+                ..req("needle")
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::BadArgument);
+        assert!(e.message.len() < 200, "the message echoes the list");
+    }
+    assert_nothing_created(&f.env);
+    let at_the_limit: Vec<String> = (0..pore::visibility::MAX_GLOB_PATTERNS)
+        .map(|i| format!("*.ext{i}"))
+        .collect();
+    search(
+        &f.env,
+        &SearchRequest {
+            glob: at_the_limit,
+            ..req("needle")
+        },
+    )
+    .unwrap();
+}
+
+/// Capstone r3, MG-1: the score is made finite BEFORE the threshold test, so a
+/// threshold of `f32::MAX` drops an overflowing boost instead of emitting a hit
+/// whose score equals the threshold.
+#[test]
+fn an_overflowing_boost_is_dropped_by_the_largest_threshold() {
+    let f = fx(&[("a.txt", "needle one")]);
+    let r = search(
+        &f.env,
+        &SearchRequest {
+            threshold: Some(f32::MAX),
+            ..req(&format!("needle^{}", "9".repeat(40)))
+        },
+    )
+    .unwrap();
+    assert!(hit_paths(&r).is_empty(), "{:?}", as_json(&r));
+}
+
+/// Capstone r3, PP-2: a workspace root that is not a directory names itself.
+#[test]
+fn a_root_that_is_a_file_is_named_in_the_error() {
+    let mut f = fx(&[("a.txt", "needle")]);
+    f.env.roots = vec![f.root.join("a.txt")];
+    let e = search(&f.env, &req("needle")).unwrap_err();
+    assert_eq!(e.code, Code::NotFound);
+    assert!(
+        e.message
+            .starts_with("the workspace root is not a directory"),
+        "{}",
+        e.message
+    );
+}

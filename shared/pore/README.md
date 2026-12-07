@@ -64,6 +64,7 @@ section 14).
 | jq memory (Linux only) | 536 870 912 bytes |
 | jq timeout | 5 s |
 | Query bytes, `(` characters | 4096, 8 |
+| Glob patterns, bytes per pattern | 32, 512 |
 
 ## Platforms
 

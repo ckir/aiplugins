@@ -41,6 +41,11 @@ All notable changes to the `pore` engine crate are documented here.
   instead of `null`; a `dir` with `..` or a Windows drive-relative prefix (`C:foo`) is refused
   before the file system is touched, and a dangling link in the workspace answers like one
   to an existing target, so neither tells whether a path outside the roots exists.
+- Fixes found in the AGY-CAPSTONE (round 3): a call carries at most 32 glob patterns of at
+  most 512 bytes each (patterns were compiled without a bound before any deadline: 200 KB took
+  2.2 s); a Windows root-relative `dir` (`\other`) is refused like `C:foo`; a metadata file
+  that failed to write leaves no `.tmp` behind; the parse-error hint lists the `ext` field; a
+  workspace root that is a file is named in the error.
 
 ### Changed
 

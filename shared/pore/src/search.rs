@@ -161,10 +161,10 @@ fn prepare(env: &Env, req: &SearchRequest) -> Result<Prepared> {
         // Before any lock file, temporary directory or cache is created.
         return Err(PoreError::new(
             Code::NotFound,
-            format!(
-                "{} is not a directory",
-                req.dir.as_deref().unwrap_or_default()
-            ),
+            match req.dir.as_deref() {
+                Some(dir) => format!("{dir} is not a directory"),
+                None => "the workspace root is not a directory".to_string(),
+            },
         ));
     }
     let language = req.language.unwrap_or(LanguageRef::English);

@@ -296,3 +296,17 @@ fn drive_relative_dir_is_outside_roots() {
         assert_eq!(e.code, Code::OutsideRoots, "{dir}");
     }
 }
+
+/// Capstone r3, BS-3: `\other` has a root and no drive, so joining it drops the
+/// directories of the first root. Compile-checked on Linux; the Windows run is the
+/// CI job.
+#[cfg(windows)]
+#[test]
+fn root_relative_dir_is_refused() {
+    let root = TempDir::new().unwrap();
+    let roots = vec![canon(root.path())];
+    for dir in ["\\other", "\\other\\sub"] {
+        let e = select(&roots, Some(dir)).unwrap_err();
+        assert_eq!(e.code, Code::OutsideRoots, "{dir}");
+    }
+}

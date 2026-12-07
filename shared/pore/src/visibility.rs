@@ -29,10 +29,33 @@ pub struct GlobFilter {
     matcher: Override,
 }
 
+/// The most glob patterns a call may carry.
+pub const MAX_GLOB_PATTERNS: usize = 32;
+
+/// The longest glob pattern accepted, in bytes. Compiling is linear in the
+/// pattern text (measured: 200 KB took 2.2 s, 5000 short patterns 0.6 s in a debug
+/// build) and happens in the caller's thread before any deadline applies, so the
+/// text is bounded before it is compiled (capstone r3, BS-1).
+pub const MAX_GLOB_BYTES: usize = 512;
+
 impl GlobFilter {
     /// Build a filter from `patterns`, matched relative to `base`. An invalid
-    /// pattern is `BadArgument` and the message names it.
+    /// pattern is `BadArgument` and the message names it; so is a list longer
+    /// than [`MAX_GLOB_PATTERNS`] or a pattern longer than [`MAX_GLOB_BYTES`],
+    /// without echoing the text.
     pub fn new(base: &Path, patterns: &[String]) -> Result<GlobFilter> {
+        if patterns.len() > MAX_GLOB_PATTERNS {
+            return Err(PoreError::new(
+                Code::BadArgument,
+                format!("more than {MAX_GLOB_PATTERNS} glob patterns"),
+            ));
+        }
+        if patterns.iter().any(|p| p.len() > MAX_GLOB_BYTES) {
+            return Err(PoreError::new(
+                Code::BadArgument,
+                format!("a glob pattern is longer than {MAX_GLOB_BYTES} bytes"),
+            ));
+        }
         let mut builder = OverrideBuilder::new(base);
         for pattern in patterns {
             builder.add(pattern).map_err(|e| {
