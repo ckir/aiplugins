@@ -122,10 +122,10 @@ struct AncestorIgnores {
     matchers: Vec<Gitignore>,
     exclude: Option<Gitignore>,
     /// The user's global gitignore, rooted at the repository, lowest rank. The crate
-    /// roots its own global matcher at the process directory, so an anchored global
-    /// rule (`/a/*.txt`) would not match from a walk below the repository root; there
-    /// the crate's global is off and this one stands in (capstone r8, differential). A
-    /// `!` line of a `.gitignore` inside the walk cannot undo it: over-exclusion.
+    /// applies its own as well, anchored at the selected root (`current_dir`), but it
+    /// does not know the directories above the walk root and ranks it below a `.gitignore`
+    /// inside the walk; this one stands in for them (capstone r8, differential). A `!`
+    /// line of a `.gitignore` inside the walk cannot undo it: over-exclusion.
     global: Gitignore,
     /// The walk root, or a directory between it and the repository root, is itself
     /// ignored by a shallower rule: git then ignores everything below it and no
@@ -329,19 +329,24 @@ pub fn narrowed_walker(
     let root_guard = root_exclude
         .as_ref()
         .map(|(exclude, global, _)| (exclude.clone(), global.clone()));
-    let ancestors_none = ancestors.is_none();
     let walk_root_owned = walk_root.to_path_buf();
     let mut builder = WalkBuilder::new(walk_root);
     // The crate's global matcher and explicit ignore files are anchored at its
     // current directory, which must be the root as the walker spells it (a symlinked
-    // or relative root is not the canonical one, capstone r8, BS-2).
-    builder.current_dir(walk_root);
+    // or relative root is not the canonical one, capstone r8, BS-2). A walk inside
+    // the selected root is anchored at the selected root, so a global rule means the
+    // same for `dir` and for no `dir` (capstone r9, CA-1).
+    builder.current_dir(if walk_root.starts_with(scope_root) {
+        scope_root
+    } else {
+        walk_root
+    });
     builder
         .hidden(true)
         // A `.ignore` whitelist line (`!secret.txt`) overrides `.gitignore`, so a file
         // in an untrusted tree could bring a gitignored file into the index.
         .ignore(false)
-        .git_global(ancestors_none)
+        .git_global(true)
         .git_ignore(true)
         .git_exclude(false)
         .parents(repo_root.is_none())

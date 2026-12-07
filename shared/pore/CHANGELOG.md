@@ -72,7 +72,10 @@ All notable changes to the `pore` engine crate are documented here.
   spells it (a symlinked root lost its anchored rules), a FIFO `.git` or `commondir` no longer
   blocks the walk, the global gitignore is anchored at the repository root and covered by tests
   and by the differential test (a global `!` line no longer brings back a file `info/exclude`
-  ignores; over-exclusion remains where a global rule ignores what `info/exclude` re-includes).
+  ignores; over-exclusion remains where a global rule ignores what `info/exclude` re-includes;
+  the crate's reading of `core.excludesFile` misses a path with spaces, `.git/config` and
+  `[include]`). Round 9: the global gitignore is anchored at the selected root without a
+  repository, and a test pins the anchored global rule below the repository root.
 
 ### Changed
 
