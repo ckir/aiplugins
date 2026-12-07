@@ -1,0 +1,181 @@
+// Copyright 2026 Costas Kirgoussios
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+//
+// Source-available software. It is NOT open source.
+// Licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE) together
+// with the additional terms in LICENSE-ADDENDUM (evaluation grant,
+// anti-circumvention). See both files at the repository root.
+
+//! Roots precedence and `dir` selection (spec 6.1).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use pore::roots::{effective_roots, select, Host, RootsInput};
+use pore::Code;
+use tempfile::TempDir;
+
+fn canon(p: &Path) -> PathBuf {
+    fs::canonicalize(p).unwrap()
+}
+
+fn input(pore_dir: Option<&str>, client: &[&Path], cwd: Option<&Path>) -> RootsInput {
+    RootsInput {
+        pore_dir: pore_dir.map(str::to_string),
+        client_roots: client.iter().map(|p| p.to_path_buf()).collect(),
+        cwd: cwd.map(Path::to_path_buf),
+    }
+}
+
+#[test]
+fn pore_dir_wins_over_client_roots() {
+    let over = TempDir::new().unwrap();
+    let client = TempDir::new().unwrap();
+    let i = input(over.path().to_str(), &[client.path()], None);
+    let roots = effective_roots(Host::Claude, &i).unwrap();
+    assert_eq!(roots, vec![canon(over.path())]);
+}
+
+#[test]
+fn blank_pore_dir_is_ignored() {
+    let client = TempDir::new().unwrap();
+    let i = input(Some("   "), &[client.path()], None);
+    let roots = effective_roots(Host::Claude, &i).unwrap();
+    assert_eq!(roots, vec![canon(client.path())]);
+}
+
+#[test]
+fn relative_pore_dir_is_bad_argument_naming_the_variable() {
+    let i = input(Some("relative/dir"), &[], None);
+    let e = effective_roots(Host::Claude, &i).unwrap_err();
+    assert_eq!(e.code, Code::BadArgument);
+    assert!(e.message.contains("PORE_DIR"), "{}", e.message);
+}
+
+#[test]
+fn missing_pore_dir_is_bad_argument_not_a_fallback() {
+    let tmp = TempDir::new().unwrap();
+    let client = TempDir::new().unwrap();
+    let missing = tmp.path().join("does-not-exist");
+    let i = input(missing.to_str(), &[client.path()], Some(client.path()));
+    let e = effective_roots(Host::Claude, &i).unwrap_err();
+    assert_eq!(e.code, Code::BadArgument);
+    assert!(e.message.contains("PORE_DIR"), "{}", e.message);
+}
+
+#[test]
+fn client_roots_win_over_cwd() {
+    let client = TempDir::new().unwrap();
+    let cwd = TempDir::new().unwrap();
+    let i = input(None, &[client.path()], Some(cwd.path()));
+    let roots = effective_roots(Host::Claude, &i).unwrap();
+    assert_eq!(roots, vec![canon(client.path())]);
+}
+
+#[test]
+fn cwd_is_the_fallback_on_claude_qwen_opencode() {
+    let cwd = TempDir::new().unwrap();
+    for host in [Host::Claude, Host::Qwen, Host::Opencode] {
+        let i = input(None, &[], Some(cwd.path()));
+        let roots = effective_roots(host, &i).unwrap();
+        assert_eq!(roots, vec![canon(cwd.path())], "{host:?}");
+    }
+}
+
+#[test]
+fn agy_without_roots_is_no_workspace_naming_pore_dir() {
+    let cwd = TempDir::new().unwrap();
+    let i = input(None, &[], Some(cwd.path()));
+    let e = effective_roots(Host::Agy, &i).unwrap_err();
+    assert_eq!(e.code, Code::NoWorkspace);
+    assert!(e.message.contains("PORE_DIR"), "{}", e.message);
+}
+
+#[test]
+fn dir_none_selects_first_root() {
+    let a = TempDir::new().unwrap();
+    let b = TempDir::new().unwrap();
+    let roots = vec![canon(a.path()), canon(b.path())];
+    let s = select(&roots, None).unwrap();
+    assert_eq!(s.root, roots[0]);
+    assert_eq!(s.dir, roots[0]);
+}
+
+#[test]
+fn relative_dir_resolves_against_first_root_not_cwd() {
+    let a = TempDir::new().unwrap();
+    let b = TempDir::new().unwrap();
+    fs::create_dir(a.path().join("sub")).unwrap();
+    fs::create_dir(b.path().join("sub")).unwrap();
+    let roots = vec![canon(a.path()), canon(b.path())];
+    let s = select(&roots, Some("sub")).unwrap();
+    assert_eq!(s.root, roots[0]);
+    assert_eq!(s.dir, roots[0].join("sub"));
+}
+
+#[test]
+fn absolute_dir_inside_second_root_selects_that_root() {
+    let a = TempDir::new().unwrap();
+    let b = TempDir::new().unwrap();
+    fs::create_dir(b.path().join("pkg")).unwrap();
+    let roots = vec![canon(a.path()), canon(b.path())];
+    let want = roots[1].join("pkg");
+    let s = select(&roots, want.to_str()).unwrap();
+    assert_eq!(s.root, roots[1]);
+    assert_eq!(s.dir, want);
+}
+
+#[test]
+fn nested_roots_pick_the_deepest() {
+    let outer = TempDir::new().unwrap();
+    let inner = outer.path().join("inner");
+    fs::create_dir_all(inner.join("src")).unwrap();
+    let roots = vec![canon(outer.path()), canon(&inner)];
+    let want = roots[1].join("src");
+    let s = select(&roots, want.to_str()).unwrap();
+    assert_eq!(s.root, roots[1]);
+    assert_eq!(s.dir, want);
+    // The order of the roots does not matter.
+    let reversed = vec![roots[1].clone(), roots[0].clone()];
+    let s = select(&reversed, want.to_str()).unwrap();
+    assert_eq!(s.root, roots[1]);
+}
+
+#[test]
+fn dir_outside_every_root_is_outside_roots() {
+    let a = TempDir::new().unwrap();
+    let other = TempDir::new().unwrap();
+    let roots = vec![canon(a.path())];
+    let e = select(&roots, other.path().to_str()).unwrap_err();
+    assert_eq!(e.code, Code::OutsideRoots);
+}
+
+#[test]
+fn dir_dotdot_escape_is_outside_roots() {
+    let parent = TempDir::new().unwrap();
+    let root = parent.path().join("root");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(parent.path().join("sibling")).unwrap();
+    let roots = vec![canon(&root)];
+    let e = select(&roots, Some("../sibling")).unwrap_err();
+    assert_eq!(e.code, Code::OutsideRoots);
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_out_of_root_is_outside_roots() {
+    let root = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
+    let roots = vec![canon(root.path())];
+    let e = select(&roots, Some("link")).unwrap_err();
+    assert_eq!(e.code, Code::OutsideRoots);
+}
+
+#[test]
+fn missing_dir_is_not_found() {
+    let a = TempDir::new().unwrap();
+    let roots = vec![canon(a.path())];
+    let e = select(&roots, Some("no-such-dir")).unwrap_err();
+    assert_eq!(e.code, Code::NotFound);
+}

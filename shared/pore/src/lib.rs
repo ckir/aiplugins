@@ -10,6 +10,7 @@
 
 pub mod error;
 pub mod limits;
+pub mod roots;
 
 pub use error::{Code, PoreError, Result};
 pub use limits::Limits;
