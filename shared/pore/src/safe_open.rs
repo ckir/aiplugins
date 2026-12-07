@@ -16,7 +16,11 @@
 //! Strategy by platform: Linux uses `openat2` with `RESOLVE_BENEATH |
 //! RESOLVE_NO_SYMLINKS` and falls back to the component walk when the call
 //! answers `ENOSYS` or `EPERM`; other Unix systems use the component walk with
-//! no-follow `openat` calls; Windows uses std only and refuses reparse points.
+//! no-follow `openat` calls. Those two close the symlink race. Windows uses std
+//! only (no safe API opens relative to a directory handle) and refuses reparse
+//! points by checking the chain of prefixes before and after the open; this
+//! narrows the window and does not close it: a parent replaced by a junction
+//! after the second check is not detected.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -48,9 +52,13 @@ pub struct SafeFile {
 ///
 /// `root` is canonical. `rel` must be non-empty and made only of normal
 /// components: an empty path, `.`, `..`, a root or a drive prefix is refused with
-/// [`Refused::NotRegular`]. No component of `rel` may be a symlink, the last one
-/// must be a regular file, and the handle is checked (regular, `len <=
-/// max_bytes`) before it is returned.
+/// [`Refused::NotRegular`]; on Windows so is a component that names a drive,
+/// stream or DOS device (see `windows_component_ok`). No component of `rel` may be
+/// a symlink, the last one must be a regular file, and the handle is checked
+/// (regular, `len <= max_bytes`) before it is returned. On Unix the symlink
+/// check is race-free; on Windows it narrows the window and does not close it
+/// (a parent replaced by a junction after the second check of the chain is not
+/// detected).
 pub fn open_regular(
     root: &Path,
     rel: &Path,
@@ -91,7 +99,13 @@ fn plain_components(rel: &Path) -> std::result::Result<Vec<&OsStr>, Refused> {
     let mut out = Vec::new();
     for component in rel.components() {
         match component {
-            Component::Normal(name) => out.push(name),
+            Component::Normal(name) => {
+                #[cfg(windows)]
+                if !windows_component_ok(name) {
+                    return Err(Refused::NotRegular);
+                }
+                out.push(name);
+            }
             _ => return Err(Refused::NotRegular),
         }
     }
@@ -101,9 +115,49 @@ fn plain_components(rel: &Path) -> std::result::Result<Vec<&OsStr>, Refused> {
     Ok(out)
 }
 
+/// Whether a path component is safe to join onto a Windows path: not a drive
+/// prefix (`C:foo`, which `PathBuf::push` would treat as replacing the base), not
+/// an alternate data stream (`x.txt:s`, `x.txt::$DATA`), no wildcard or other
+/// reserved character, no control character, no trailing space or dot, and not a
+/// reserved DOS device name (`NUL`, `nul.txt`, `COM1`, ...). It is not
+/// cfg-gated so that Unix hosts can test it; it is only applied on Windows,
+/// because a Unix file name may legitimately contain these characters.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn windows_component_ok(name: &OsStr) -> bool {
+    const RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    // Superscript digits are also device names on current Windows.
+    const RESERVED_SUPERSCRIPT: [&str; 6] = [
+        "COM\u{b9}",
+        "COM\u{b2}",
+        "COM\u{b3}",
+        "LPT\u{b9}",
+        "LPT\u{b2}",
+        "LPT\u{b3}",
+    ];
+    let name = name.to_string_lossy();
+    if name
+        .chars()
+        .any(|c| (c as u32) < 0x20 || matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return false;
+    }
+    if name.ends_with(' ') || name.ends_with('.') {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or("").trim_end_matches(' ');
+    let upper = stem.to_uppercase();
+    !(RESERVED.contains(&upper.as_str()) || RESERVED_SUPERSCRIPT.contains(&upper.as_str()))
+}
+
 /// The checks on the opened handle, shared by every strategy.
 fn finish(file: File, max_bytes: u64) -> std::result::Result<SafeFile, Refused> {
     let meta = file.metadata().map_err(|e| Refused::Io(e.kind()))?;
+    // Windows: the opened final file is checked for a reparse point (a cloud
+    // placeholder, or a link swapped in for the file itself). This says nothing
+    // about the parents; `imp::walk_open` checks those, before and after the open.
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -237,7 +291,7 @@ mod imp {
     use std::ffi::OsStr;
     use std::fs::{File, OpenOptions};
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     pub(super) const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
@@ -249,14 +303,10 @@ mod imp {
         }
     }
 
-    /// Check every prefix of the path with `symlink_metadata`, refusing a reparse
-    /// point (this includes cloud placeholders), then open the last component
-    /// without following a reparse point. `finish` checks the opened handle
-    /// again, which catches a swap between the check and the open.
-    pub(super) fn walk_open(
-        root: &Path,
-        components: &[&OsStr],
-    ) -> std::result::Result<File, Refused> {
+    /// Check every prefix of the path (the first component under the root
+    /// through the last) with `symlink_metadata`, refusing a reparse point (this
+    /// includes cloud placeholders) and a last component that is not a file.
+    fn check_chain(root: &Path, components: &[&OsStr]) -> std::result::Result<PathBuf, Refused> {
         let mut path = root.to_path_buf();
         for (index, name) in components.iter().enumerate() {
             path.push(name);
@@ -268,10 +318,61 @@ mod imp {
                 return Err(Refused::NotRegular);
             }
         }
-        OpenOptions::new()
+        Ok(path)
+    }
+
+    /// Check the chain, open the last component without following a reparse
+    /// point, then check the chain again (`finish` also checks the opened file).
+    ///
+    /// std has no safe way to open relative to a directory handle or to read the
+    /// final path of a handle, so on Windows this narrows the window and does not
+    /// close it. A parent replaced by a junction before the second check is
+    /// detected; a parent replaced after the second check is not.
+    pub(super) fn walk_open(
+        root: &Path,
+        components: &[&OsStr],
+    ) -> std::result::Result<File, Refused> {
+        let path = check_chain(root, components)?;
+        let file = OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(&path)
-            .map_err(io_error)
+            .map_err(io_error)?;
+        check_chain(root, components)?;
+        Ok(file)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::windows_component_ok;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn windows_component_rules_refuse_drive_prefix_stream_and_device_names() {
+        for bad in [
+            "C:foo",
+            "x.txt:s",
+            "x.txt::$DATA",
+            "a?b",
+            "a*",
+            "trail.",
+            "trail ",
+            "NUL",
+            "nul.txt",
+            "COM1",
+            "lpt9.log",
+        ] {
+            assert!(!windows_component_ok(OsStr::new(bad)), "{bad:?}");
+        }
+        for good in [
+            "ok.txt",
+            ".hidden",
+            "file.name.rs",
+            "console",
+            "nullable.txt",
+        ] {
+            assert!(windows_component_ok(OsStr::new(good)), "{good:?}");
+        }
     }
 }

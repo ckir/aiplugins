@@ -285,3 +285,30 @@ fn windows_refuses_a_reparse_point() {
         Err(Refused::Symlink)
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_refuses_a_drive_relative_component() {
+    let fx = fixture();
+    for rel in ["a/C:foo", "C:foo/x.txt", "a/D:"] {
+        assert_eq!(
+            outcome(open_regular(&fx.root, Path::new(rel), 1024)),
+            Err(Refused::NotRegular),
+            "rel {rel:?}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_refuses_an_alternate_data_stream() {
+    let fx = fixture();
+    fs::write(fx.root.join("a/ok.txt"), "hello").unwrap();
+    for rel in ["a/ok.txt:stream", "a/ok.txt::$DATA"] {
+        assert_eq!(
+            outcome(open_regular(&fx.root, Path::new(rel), 1024)),
+            Err(Refused::NotRegular),
+            "rel {rel:?}"
+        );
+    }
+}
