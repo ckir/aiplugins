@@ -77,9 +77,13 @@ macOS.
 
 - Windows: the parent-directory swap race in safe-open is narrowed, not closed (std only, no
   unsafe). The Windows and macOS code is compile-checked and covered by CI only after the push.
-- `.gitignore` handling: `require_git` is on when a `.git` or `.jj` exists at or above the
-  canonical walk root. A nested repository below a non-git root over-excludes with the
-  parent's `.gitignore` rules (pinned by a test).
+- `.gitignore` handling: git rules are scoped to the repository that holds the canonical walk
+  root (the nearest ancestor with a `.git` or `.jj`); rules above it do not apply. A nested
+  `.git` or `.jj` below the root, even an empty file, does not end that scope, so a nested
+  repository over-excludes with the parent's rules (pinned by tests). A child `.gitignore`
+  whose `!` line undoes a parent's rule wins, as it does in git. Case-insensitive matching is
+  not enabled, so on a case-insensitive file system a rule can miss a name that differs only in
+  case (not measured on Windows or macOS).
 - `truncated` can be false when a full candidate window (4 x (limit + 1), at most 1000) is
   entirely filtered out by vanished files while more matches exist. The threshold cannot
   cause it: scores are sorted, so once a candidate is at or below the threshold every later

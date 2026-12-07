@@ -55,7 +55,9 @@ All notable changes to the `pore` engine crate are documented here.
   `!.hidden/`) no longer brings a hidden file into the index (the walker refuses names that
   start with `.`, and the Windows hidden attribute, itself); `.ignore` files are not read, because
   a `.ignore` whitelist overrode `.gitignore`; a query holds at most 4 regexes (owner ruling);
-  a test of the incremental mtime rule now asserts the update reports.
+  a test of the incremental mtime rule now asserts the update reports; a `.git` or `.jj`
+  entry below the walk root, even an empty file, no longer ends the scope of the parent
+  `.gitignore` and `info/exclude` rules (a gitignored file under it was indexed).
 
 ### Changed
 

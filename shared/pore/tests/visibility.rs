@@ -341,3 +341,94 @@ fn ensure_visible_refuses_a_hidden_file_that_an_ignore_file_whitelists() {
     let err = ensure_visible(&root, &root.join(".env")).unwrap_err();
     assert_eq!(err.code, Code::BadArgument);
 }
+
+/// Capstone r5, nested markers: an empty `.jj` or `.git` file below the root must
+/// not end the scope of the parent ignore rules (`ignore` would stop them there
+/// with `require_git(true)`).
+#[test]
+fn a_nested_marker_does_not_end_the_parent_ignore_scope() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    mkdir(&root, ".git/info");
+    write(&root, ".git/info/exclude", "local_ex.txt\n");
+    write(&root, ".gitignore", "secret.txt\n*.key\n");
+    write(&root, "ok.txt", "x");
+    write(&root, "sub/ok.txt", "x");
+    for rel in ["sub/secret.txt", "sub/a.key", "sub/local_ex.txt"] {
+        write(&root, rel, "s");
+    }
+    write(&root, "sub/.jj", "");
+    write(&root, "sub2/ok2.txt", "x");
+    write(&root, "sub2/secret.txt", "s");
+    write(&root, "sub2/.git", "");
+    assert_eq!(walked(&root), vec!["ok.txt", "sub/ok.txt", "sub2/ok2.txt"]);
+    assert!(ensure_visible(&root, &root.join("sub/ok.txt")).is_ok());
+    assert!(ensure_visible(&root, &root.join("sub/secret.txt")).is_err());
+}
+
+/// The same, with the walk rooted below the repository root: the ancestors'
+/// `.gitignore` files and the repository's `info/exclude` apply, a catch-all rule
+/// above the repository does not.
+#[test]
+fn a_walk_below_the_repository_root_applies_the_ancestor_rules() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    write(&base, ".gitignore", "*\n");
+    let repo = base.join("repo");
+    mkdir(&repo, ".git/info");
+    write(&repo, ".git/info/exclude", "ex.txt\n");
+    write(&repo, ".gitignore", "skip.txt\n");
+    write(&repo, "src/.gitignore", "inner.txt\n");
+    for rel in [
+        "src/keep.txt",
+        "src/skip.txt",
+        "src/ex.txt",
+        "src/inner.txt",
+        "src/nested/keep2.txt",
+        "src/nested/skip.txt",
+        "src/nested/.jj",
+    ] {
+        write(&repo, rel, "x");
+    }
+    assert_eq!(
+        walked(&repo.join("src")),
+        vec!["keep.txt", "nested/keep2.txt"]
+    );
+}
+
+/// A symlinked walk root is still confined to the real repository's rules.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_walk_root_uses_the_real_repositorys_rules() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let repo = base.join("repo");
+    mkdir(&repo, ".git");
+    write(&repo, ".gitignore", "skip.txt\n");
+    write(&repo, "src/keep.txt", "x");
+    write(&repo, "src/skip.txt", "x");
+    std::os::unix::fs::symlink(repo.join("src"), base.join("link")).unwrap();
+    assert_eq!(walked(&base.join("link")), vec!["keep.txt"]);
+}
+
+/// A worktree-style `.git` file: `info/exclude` comes from the common directory.
+#[test]
+fn a_git_file_with_a_commondir_supplies_info_exclude_below_the_root() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let common = base.join("main.git");
+    mkdir(&common, "info");
+    write(&common, "info/exclude", "ex.txt\n");
+    let gitdir = common.join("worktrees/wt");
+    mkdir(&gitdir, "");
+    write(&gitdir, "commondir", "../..\n");
+    let repo = base.join("wt");
+    write(
+        &repo,
+        ".git",
+        &format!("gitdir: {}\n", gitdir.to_string_lossy()),
+    );
+    write(&repo, "src/keep.txt", "x");
+    write(&repo, "src/ex.txt", "x");
+    assert_eq!(walked(&repo.join("src")), vec!["keep.txt"]);
+}

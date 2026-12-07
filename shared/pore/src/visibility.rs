@@ -16,8 +16,9 @@
 //! `.ignore` files are not read: a whitelist line in one overrides a `.gitignore`
 //! entry (capstone r5, BS-1).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::overrides::{Override, OverrideBuilder};
 use ignore::WalkBuilder;
 
@@ -81,23 +82,106 @@ impl GlobFilter {
     }
 }
 
-/// Whether `walk_root` or any of its ancestors contains a `.git` (file or
-/// directory, as `ignore-0.4.34 src/dir.rs:379`) or a `.jj` (`:383-385`).
-/// It reads only whether those two names exist; it opens no file.
+/// The nearest of `canonical` and its ancestors that contains a `.git` (file or
+/// directory, as `ignore-0.4.34 src/dir.rs:379`) or a `.jj` (`:383-385`): the
+/// root of the repository the walk is in. It reads only whether those two names
+/// exist; it opens no file.
 ///
 /// The ancestors are those of the canonical path, because that is the chain
 /// `ignore` itself walks (`add_parents` canonicalises the root,
 /// `ignore-0.4.34 src/dir.rs:213`). The lexical ancestors of a symlinked or
 /// relative root can name a repository that is not an ancestor of the real
-/// directory, and a false `true` makes `ignore` drop every `.gitignore`
-/// (`dir.rs:597-598`). A root that cannot be canonicalised gives `false`.
-pub fn has_vcs_marker_at_or_above(walk_root: &Path) -> bool {
-    let Ok(canonical) = std::fs::canonicalize(walk_root) else {
-        return false;
-    };
+/// directory.
+fn nearest_vcs_root(canonical: &Path) -> Option<&Path> {
     canonical
         .ancestors()
-        .any(|dir| dir.join(".git").metadata().is_ok() || dir.join(".jj").exists())
+        .find(|dir| dir.join(".git").metadata().is_ok() || dir.join(".jj").exists())
+}
+
+/// Whether `walk_root` or any of its ancestors contains a `.git` or a `.jj`
+/// (see [`nearest_vcs_root`]). A root that cannot be canonicalised gives `false`.
+pub fn has_vcs_marker_at_or_above(walk_root: &Path) -> bool {
+    std::fs::canonicalize(walk_root).is_ok_and(|canonical| nearest_vcs_root(&canonical).is_some())
+}
+
+/// The git ignore rules of the directories from the parent of the walk root up to
+/// the repository root, and the repository's `info/exclude`, loaded once before
+/// the walk (capstone r5, nested markers).
+///
+/// `ignore` would apply them itself with `parents(true)` and `require_git(true)`,
+/// but then any `.git` or `.jj` entry below the root, even an empty file a tree
+/// can ship, ends their scope (`ignore-0.4.34 src/dir.rs:374-386, 609-623`) and a
+/// gitignored file below it is yielded. The walker therefore runs with
+/// `require_git(false)`, which makes nested markers inert, and `parents(false)`,
+/// which keeps the rules above the repository out; this struct stands in for the
+/// parents inside the repository. Deeper rules win, then `info/exclude`, as in git.
+struct AncestorIgnores {
+    /// Canonical walk root; every path asked about is below it.
+    root: PathBuf,
+    /// Deepest first.
+    matchers: Vec<Gitignore>,
+    exclude: Option<Gitignore>,
+}
+
+impl AncestorIgnores {
+    fn load(canonical_root: &Path, repo_root: &Path) -> AncestorIgnores {
+        let mut matchers = Vec::new();
+        for dir in canonical_root.ancestors().skip(1) {
+            matchers.push(load_ignore_file(dir, &dir.join(".gitignore")));
+            if dir == repo_root {
+                break;
+            }
+        }
+        AncestorIgnores {
+            root: canonical_root.to_path_buf(),
+            matchers,
+            exclude: git_exclude_file(repo_root).map(|file| load_ignore_file(repo_root, &file)),
+        }
+    }
+
+    /// Whether git ignores `rel` (a path below the walk root).
+    fn ignores(&self, rel: &Path, is_dir: bool) -> bool {
+        let path = self.root.join(rel);
+        for matcher in self.matchers.iter().chain(self.exclude.iter()) {
+            let m = matcher.matched_path_or_any_parents(&path, is_dir);
+            if m.is_ignore() {
+                return true;
+            }
+            if m.is_whitelist() {
+                return false;
+            }
+        }
+        false
+    }
+}
+
+/// The patterns of `file` (a regular file only: a FIFO would block the open),
+/// rooted at `dir`. A missing or unreadable file gives an empty matcher.
+fn load_ignore_file(dir: &Path, file: &Path) -> Gitignore {
+    let mut builder = GitignoreBuilder::new(dir);
+    if file.metadata().is_ok_and(|m| m.is_file()) {
+        let _ = builder.add(file);
+    }
+    builder.build().unwrap_or_else(|_| Gitignore::empty())
+}
+
+/// The `info/exclude` file of the repository at `repo_root`, resolved as
+/// `ignore-0.4.34 src/dir.rs:1092-1136` does, except that a relative `gitdir:`
+/// is taken relative to `repo_root`. A `.git` file without a readable `commondir`
+/// (a submodule) has none there either.
+fn git_exclude_file(repo_root: &Path) -> Option<PathBuf> {
+    let dot_git = repo_root.join(".git");
+    let meta = dot_git.metadata().ok()?;
+    let common = if meta.is_dir() {
+        dot_git
+    } else {
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        let gitdir = text.lines().next()?.strip_prefix("gitdir: ")?;
+        let gitdir = repo_root.join(gitdir);
+        let commondir = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
+        gitdir.join(commondir.lines().next()?)
+    };
+    Some(common.join("info").join("exclude"))
 }
 
 /// Whether `entry` is a hidden entry below the walk root (a name that starts
@@ -129,13 +213,16 @@ fn has_hidden_attribute(_entry: &ignore::DirEntry) -> bool {
 }
 
 /// The walker every indexing and listing walk uses (decision 9). Hidden
-/// files, ignore files (including parents') and symlinks are skipped. With a
-/// VCS marker at or above the root, git rules are scoped to the repository
-/// (`require_git(true)`, `dir.rs:590`); without one, ignore files still apply
-/// (`require_git(false)`). No `overrides` are installed. The one `filter_entry` is
-/// the hidden-name refusal; a caller that narrows further (the glob filter) uses
-/// [`narrowed_walker`], never `filter_entry` on this builder, which would replace
-/// the refusal.
+/// files, git ignore files and symlinks are skipped. Git rules are scoped to the
+/// repository the walk root is in (`nearest_vcs_root`) and nested `.git` or `.jj`
+/// entries never end that scope: the builder uses `require_git(false)`, so the
+/// crate treats them as inert, and `parents(false)` when a repository is found, so
+/// rules above it stay out; the ancestors between the repository root and the walk
+/// root are applied by [`AncestorIgnores`]. With no repository above the root,
+/// `.gitignore` files of the parents apply as `parents(true)` does. No `overrides`
+/// are installed. The one `filter_entry` is the hidden-name refusal; a caller that
+/// narrows further (the glob filter) uses [`narrowed_walker`], never `filter_entry`
+/// on this builder, which would replace the refusal.
 pub fn walker(walk_root: &Path, threads: usize) -> WalkBuilder {
     narrowed_walker(walk_root, threads, |_| true)
 }
@@ -146,6 +233,15 @@ pub fn narrowed_walker(
     threads: usize,
     keep: impl Fn(&ignore::DirEntry) -> bool + Send + Sync + 'static,
 ) -> WalkBuilder {
+    let canonical = std::fs::canonicalize(walk_root).ok();
+    let repo_root = canonical.as_deref().and_then(nearest_vcs_root);
+    // Only a walk rooted below the repository root needs the ancestors loaded by
+    // hand; at the root, the crate reads `.gitignore` and `info/exclude` itself.
+    let ancestors = match (&canonical, repo_root) {
+        (Some(root), Some(repo)) if root != repo => Some(AncestorIgnores::load(root, repo)),
+        _ => None,
+    };
+    let walk_root_owned = walk_root.to_path_buf();
     let mut builder = WalkBuilder::new(walk_root);
     builder
         .hidden(true)
@@ -155,11 +251,23 @@ pub fn narrowed_walker(
         .git_global(true)
         .git_ignore(true)
         .git_exclude(true)
-        .parents(true)
-        .require_git(has_vcs_marker_at_or_above(walk_root))
+        .parents(repo_root.is_none())
+        .require_git(false)
         .follow_links(false)
         .threads(threads)
-        .filter_entry(move |entry| !is_hidden_entry(entry) && keep(entry));
+        .filter_entry(move |entry| {
+            !is_hidden_entry(entry)
+                && keep(entry)
+                && ancestors.as_ref().is_none_or(|a| {
+                    entry.depth() == 0
+                        || entry
+                            .path()
+                            .strip_prefix(&walk_root_owned)
+                            .is_ok_and(|rel| {
+                                !a.ignores(rel, entry.file_type().is_some_and(|t| t.is_dir()))
+                            })
+                })
+        });
     builder
 }
 
