@@ -835,3 +835,100 @@ fn unwraps_became_errors() {
     let cache = cache_of(&tmp);
     assert!(FileIndex::open(&root, &missing, Some(&cache), &opts, &limits).is_err());
 }
+
+#[test]
+fn line_numbers_do_not_drift_after_a_long_token() {
+    // A 64-character hash is one token above the 40-byte filter. The filter drops
+    // it without renumbering, so the line count must not lose a position for it.
+    let hash = "a".repeat(32) + &"b".repeat(32);
+    let hashes = vec![hash.as_str(); 10].join(" ");
+    let content = format!("{hashes}\nsecond line has words\nthe needle is here\nlast line");
+    let (_tmp, index) = create_test_file_index(
+        &[("lock.txt", content.as_str())],
+        &FileIndexOptions::default(),
+    );
+    let results = search_file_index(&index, "needle", &FileSearchOptions::default());
+    assert_eq!(results.len(), 1);
+    let lines = &results[0].lines;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].number, 3);
+    assert!(lines[0].text.contains("needle"));
+}
+
+#[test]
+fn one_oversize_hit_does_not_blank_the_other_hits() {
+    // A single line of 300 KB is over the output budget on its own. It must not
+    // take the smaller hit down with it.
+    // The term is repeated, so that this file scores above the small one.
+    let big = "needle word ".repeat(25_000);
+    let (_tmp, index) = create_test_file_index(
+        &[("big.txt", big.as_str()), ("small.txt", "needle small")],
+        &FileIndexOptions::default(),
+    );
+    let out = index
+        .search(
+            &*parse_query(&index, "needle"),
+            &FileSearchOptions::default(),
+        )
+        .unwrap();
+    let names: Vec<String> = out
+        .hits
+        .iter()
+        .map(|h| h.path.to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        names.contains(&"small.txt".to_string()),
+        "hits: {names:?}, truncated: {}",
+        out.truncated
+    );
+    let total: usize = out
+        .hits
+        .iter()
+        .map(|h| serde_json::to_vec(h).unwrap().len())
+        .sum();
+    assert!(total <= Limits::default().max_output_bytes, "{total}");
+}
+
+#[test]
+fn a_hit_over_the_budget_on_its_own_is_skipped_not_fatal() {
+    // With a small budget even a capped line does not fit: the hit is skipped and
+    // the smaller hit after it is kept.
+    let big = "needle word ".repeat(2_000);
+    let limits = Limits {
+        max_output_bytes: 1_000,
+        ..Limits::default()
+    };
+    let (_tmp, index) = create_test_file_index_with_limits(
+        &[("big.txt", big.as_str()), ("small.txt", "needle small")],
+        &FileIndexOptions::default(),
+        &limits,
+    );
+    let out = index
+        .search(
+            &*parse_query(&index, "needle"),
+            &FileSearchOptions::default(),
+        )
+        .unwrap();
+    let names: Vec<String> = out
+        .hits
+        .iter()
+        .map(|h| h.path.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, ["small.txt"]);
+    assert!(out.truncated);
+}
+
+#[test]
+fn a_long_line_is_cut_on_a_character_boundary() {
+    // 3000 two-byte characters in one line.
+    let line = format!("needle {}", "é".repeat(3_000));
+    let (_tmp, index) = create_test_file_index(
+        &[("long.txt", line.as_str())],
+        &FileIndexOptions::default(),
+    );
+    let results = search_file_index(&index, "needle", &FileSearchOptions::default());
+    let text = &results[0].lines[0].text;
+    assert!(text.len() <= 2_003, "{}", text.len());
+    assert!(text.ends_with("..."));
+    assert!(text.starts_with("needle é"));
+}

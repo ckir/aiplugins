@@ -22,14 +22,34 @@ use std::{
 };
 
 use tantivy::{
-    postings::Postings, query::Query, schema::IndexRecordOption, DocAddress, DocSet, Searcher,
-    TERMINATED,
+    postings::Postings,
+    query::Query,
+    schema::IndexRecordOption,
+    tokenizer::{SimpleTokenizer, TextAnalyzer},
+    DocAddress, DocSet, Searcher, TERMINATED,
 };
 
 use crate::error::Result;
 use crate::file::{internal, FileIndex, Line};
 use crate::limits::Limits;
 use crate::safe_open;
+
+/// The most bytes of one line that a hit carries. A longer line (minified code, a
+/// one-line JSON or SVG) is cut at a character boundary and ends in `...`, so a
+/// single line cannot fill the output budget of a call.
+const MAX_LINE_BYTES: usize = 2000;
+
+/// `text` cut to at most [`MAX_LINE_BYTES`] bytes of its own plus the `...` marker.
+fn cap_line(text: &str) -> String {
+    if text.len() <= MAX_LINE_BYTES {
+        return text.to_string();
+    }
+    let mut end = MAX_LINE_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &text[..end])
+}
 
 /// Min-heap of token positions (stored in reverse order for efficient popping).
 type BytePositions = BinaryHeap<Reverse<u32>>;
@@ -133,10 +153,16 @@ pub fn positions_to_lines(
     positions: &mut BytePositions,
     lines: &mut Vec<Line>,
 ) -> Result<bool> {
-    let mut tokenizer = index
+    // The index stores `token.position` of the whole analyzer chain, and the
+    // long-token filter drops a token without renumbering the ones after it. The
+    // lines are therefore counted with the bare tokenizer, which numbers every
+    // token the indexer saw. The lookup stays so that an index with no tokenizer
+    // for the contents field is still an error.
+    index
         .index()
         .tokenizer_for_field(*index.contents())
         .map_err(internal)?;
+    let mut tokenizer = TextAnalyzer::builder(SimpleTokenizer::default()).build();
     if limits.max_lines_per_hit == 0 {
         return Ok(true);
     }
@@ -164,7 +190,7 @@ pub fn positions_to_lines(
             if num_tokens <= next_pos && next_pos < num_tokens + line_tokens {
                 lines.push(Line {
                     number: line_no,
-                    text: line.trim_end().to_string(),
+                    text: cap_line(line.trim_end()),
                 });
                 if lines.len() >= limits.max_lines_per_hit {
                     break 'outer;
