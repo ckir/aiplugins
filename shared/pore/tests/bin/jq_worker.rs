@@ -6,4 +6,56 @@
 // with the additional terms in LICENSE-ADDENDUM (evaluation grant,
 // anti-circumvention). See both files at the repository root.
 
-fn main() {}
+//! Test helper: the jq worker as a front would start it,
+//! `pore-jq-worker --jq-worker <memory_bytes> [mode]`. A plain `fn main`, so
+//! the memory limit is set before anything else runs. The optional mode is a
+//! test hook:
+//!
+//! - `--test-drop-status`: the stream ends after the outputs, with no status.
+//! - `--test-exit-early`: exit at once without reading stdin.
+//! - `--test-report-core-limit`: run the worker's setup, print the core-file
+//!   size limit that results and exit (unix).
+//! - `--test-stall-after-status`: read the request, write a `done` status
+//!   line, then sleep with stdout open.
+
+use std::io::{Read, Write};
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(memory_bytes) = args.get(2).and_then(|n| n.parse::<u64>().ok()) else {
+        eprintln!("usage: pore-jq-worker --jq-worker <memory_bytes> [mode]");
+        std::process::exit(2);
+    };
+    match args.get(3).map(String::as_str) {
+        None => std::process::exit(pore::jq::worker_main(memory_bytes)),
+        Some("--test-drop-status") => {
+            std::process::exit(pore::jq::worker_main_with(memory_bytes, true))
+        }
+        Some("--test-exit-early") => std::process::exit(0),
+        #[cfg(unix)]
+        Some("--test-report-core-limit") => {
+            if pore::jq::worker_setup(memory_bytes).is_err() {
+                std::process::exit(3);
+            }
+            let limit = rustix::process::getrlimit(rustix::process::Resource::Core);
+            println!(
+                "core current={:?} maximum={:?}",
+                limit.current, limit.maximum
+            );
+        }
+        Some("--test-stall-after-status") => {
+            let mut request = Vec::new();
+            let _ = std::io::stdin().lock().read_to_end(&mut request);
+            let mut out = std::io::stdout().lock();
+            out.write_all(b"{\"s\":\"done\"}\n").expect("write status");
+            out.flush().expect("flush status");
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+        }
+        Some(other) => {
+            eprintln!("unknown mode {other}");
+            std::process::exit(2);
+        }
+    }
+}
