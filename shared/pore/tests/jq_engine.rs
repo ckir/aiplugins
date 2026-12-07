@@ -15,7 +15,10 @@ use std::collections::BTreeSet;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
-use pore::jq::{compile_with_allow, JqEngine, JqError, ALLOWED_STD_FUNCTIONS};
+use pore::jq::{
+    compile_with_allow, function_names, JqEngine, JqError, ALLOWED_STD_FUNCTIONS,
+    EXCLUDED_STD_FUNCTIONS,
+};
 use serde_json::{json, Value};
 
 fn run(engine: &JqEngine, input: Value) -> Result<Vec<Value>, JqError> {
@@ -142,19 +145,66 @@ fn sink_break_stops_an_endless_filter() {
 
 #[test]
 fn std_function_set_is_exactly_the_allow_list() {
-    let current: BTreeSet<&str> = jaq_std::funs::<jaq_core::data::JustLut<jaq_json::Val>>()
+    let provided: BTreeSet<&str> = jaq_std::funs::<jaq_core::data::JustLut<jaq_json::Val>>()
         .map(|f| f.0)
-        .filter(|name| *name != "env")
         .collect();
+    let excluded: BTreeSet<&str> = EXCLUDED_STD_FUNCTIONS.iter().copied().collect();
     let listed: BTreeSet<&str> = ALLOWED_STD_FUNCTIONS.iter().copied().collect();
+
+    let overlap: Vec<&str> = listed.intersection(&excluded).copied().collect();
+    assert!(
+        overlap.is_empty(),
+        "ALLOWED_STD_FUNCTIONS and EXCLUDED_STD_FUNCTIONS must be disjoint, both hold {overlap:?}"
+    );
+
+    let stale: Vec<&str> = excluded.difference(&provided).copied().collect();
+    assert!(
+        stale.is_empty(),
+        "EXCLUDED_STD_FUNCTIONS names functions jaq-std no longer provides: {stale:?}; \
+         remove them from the list in src/jq/engine.rs."
+    );
+
+    let current: BTreeSet<&str> = provided.difference(&excluded).copied().collect();
     let added: Vec<&str> = current.difference(&listed).copied().collect();
     let removed: Vec<&str> = listed.difference(&current).copied().collect();
     assert!(
         added.is_empty() && removed.is_empty(),
         "jaq-std's native function set changed: added {added:?}, removed {removed:?}. \
-         Review each added function for I/O, environment or process access before adding \
-         it to ALLOWED_STD_FUNCTIONS in src/jq/engine.rs; remove names jaq-std dropped."
+         Review each added function for I/O, environment, clock, time-zone or process \
+         access before adding it to ALLOWED_STD_FUNCTIONS (or to EXCLUDED_STD_FUNCTIONS) \
+         in src/jq/engine.rs; remove names jaq-std dropped."
     );
+}
+
+#[test]
+fn localtime_is_absent() {
+    let result = JqEngine::compile("0 | localtime");
+    assert!(
+        matches!(result, Err(JqError::Compile(_))),
+        "`localtime` must not compile, got {result:?}"
+    );
+    assert!(!function_names().iter().any(|n| n == "localtime"));
+}
+
+#[test]
+fn strflocaltime_is_absent() {
+    let result = JqEngine::compile(r#"0 | strflocaltime("%Y")"#);
+    assert!(
+        matches!(result, Err(JqError::Compile(_))),
+        "`strflocaltime` must not compile, got {result:?}"
+    );
+    assert!(!function_names().iter().any(|n| n == "strflocaltime"));
+}
+
+#[test]
+fn gmtime_and_strftime_still_work() {
+    let engine = JqEngine::compile("gmtime | mktime | todate").unwrap();
+    assert_eq!(
+        run(&engine, json!(0)).unwrap(),
+        vec![json!("1970-01-01T00:00:00Z")]
+    );
+    let engine = JqEngine::compile(r#"strftime("%Y")"#).unwrap();
+    assert_eq!(run(&engine, json!(0)).unwrap(), vec![json!("1970")]);
 }
 
 #[test]

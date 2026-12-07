@@ -43,13 +43,24 @@ impl std::fmt::Display for JqError {
 
 impl std::error::Error for JqError {}
 
+/// `jaq-std` native functions a filter must never call, sorted. Each name is
+/// deliberately excluded, not merely unreviewed:
+/// - `env`: returns every variable of the process environment
+///   (`jaq-std-3.0.4 src/lib.rs:585-590`).
+/// - `localtime` and `strflocaltime`: read the `TZ` variable and
+///   `/etc/localtime` through jiff (`jiff-0.2.46 src/tz/system/unix.rs:212`),
+///   so a filter could learn the host's time zone. `gmtime` and `strftime`
+///   (UTC) stay.
+pub const EXCLUDED_STD_FUNCTIONS: &[&str] = &["env", "localtime", "strflocaltime"];
+
 /// The reviewed native function names of `jaq-std` 3.0.4 that a filter may
-/// call, sorted, without `env`. None reads a file, the environment or the
-/// process, apart from `localtime` and `strflocaltime`, which read the system
-/// time zone (`TZ`, `/etc/localtime`), and `now`, which reads the clock.
-/// `debug_empty` and `stderr_empty` go through the `log` facade and print
-/// nothing unless a logger is installed.
-/// A test requires this list to equal the names of `jaq_std::funs()` minus `env`.
+/// call, sorted. A test requires this list to equal the names of
+/// `jaq_std::funs()` minus [`EXCLUDED_STD_FUNCTIONS`], so a function a later
+/// `jaq-std` adds is absent until it is reviewed for I/O, environment, clock,
+/// time-zone or process access and listed here.
+///
+/// `now` reads the system clock and stays. `debug_empty` and `stderr_empty` go
+/// through the `log` facade and print nothing unless a logger is installed.
 pub const ALLOWED_STD_FUNCTIONS: &[&str] = &[
     "acos",
     "acosh",
@@ -100,7 +111,6 @@ pub const ALLOWED_STD_FUNCTIONS: &[&str] = &[
     "jn",
     "ldexp",
     "lgamma",
-    "localtime",
     "log",
     "log10",
     "log1p",
@@ -132,7 +142,6 @@ pub const ALLOWED_STD_FUNCTIONS: &[&str] = &[
     "sqrt",
     "startswith",
     "stderr_empty",
-    "strflocaltime",
     "strftime",
     "strptime",
     "tan",

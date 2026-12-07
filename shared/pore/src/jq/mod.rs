@@ -13,4 +13,6 @@ pub mod engine;
 
 #[doc(hidden)]
 pub use engine::compile_with_allow;
-pub use engine::{function_names, JqEngine, JqError, ALLOWED_STD_FUNCTIONS};
+pub use engine::{
+    function_names, JqEngine, JqError, ALLOWED_STD_FUNCTIONS, EXCLUDED_STD_FUNCTIONS,
+};
