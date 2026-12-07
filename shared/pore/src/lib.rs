@@ -24,6 +24,7 @@ pub mod lock;
 pub mod query;
 pub mod roots;
 pub mod safe_open;
+pub mod search;
 pub mod visibility;
 
 pub use error::{Code, PoreError, Result};
