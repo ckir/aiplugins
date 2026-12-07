@@ -11,7 +11,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pore::visibility::{ensure_visible, walker, GlobFilter};
+use pore::visibility::{ensure_visible, has_vcs_marker_at_or_above, walker, GlobFilter};
 use pore::Code;
 use tempfile::TempDir;
 
@@ -252,4 +252,50 @@ fn ensure_visible_refuses_a_path_below_a_hidden_directory() {
 fn ensure_visible_accepts_the_root() {
     let dir = TempDir::new().unwrap();
     ensure_visible(dir.path(), dir.path()).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_root_uses_the_canonical_ancestors_for_the_marker() {
+    // `ignore` walks the canonical parents (ignore-0.4.34 src/dir.rs:213), so
+    // `G/.git` is not an ancestor of the real directory behind `G/link`.
+    let dir = TempDir::new().unwrap();
+    let g = dir.path().join("G");
+    mkdir(&g, ".git");
+    let real = dir.path().join("real");
+    write(&real, ".gitignore", "skip.txt\n");
+    write(&real, "skip.txt", "s");
+    write(&real, "keep.txt", "k");
+    let link = g.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(!has_vcs_marker_at_or_above(&link));
+    assert_eq!(walked(&link), vec!["keep.txt"]);
+}
+
+#[test]
+fn relative_root_does_not_stat_the_cwd_as_an_ancestor() {
+    // A relative root such as `../X` has the lexical ancestor `""`, which
+    // would stat `./.git` in the process cwd, and `..`, `../..` and so on,
+    // which are the cwd's ancestors rather than the root's. The answer must
+    // equal the answer for the canonical form. The cwd is not changed: the
+    // relative path is built from the cwd up to `/` and back down to the
+    // tempdir. (When the cwd is not inside a repository the two answers agree
+    // trivially; in a checkout the lexical ancestors include the repository.)
+    let dir = TempDir::new().unwrap();
+    let x = dir.path().join("X");
+    mkdir(&x, "sub");
+    let canonical = fs::canonicalize(&x).unwrap();
+    let cwd = std::env::current_dir().unwrap();
+    let mut rel = PathBuf::new();
+    for _ in cwd.components().skip(1) {
+        rel.push("..");
+    }
+    for c in canonical.components().skip(1) {
+        rel.push(c);
+    }
+    assert_eq!(fs::canonicalize(&rel).unwrap(), canonical);
+    assert_eq!(
+        has_vcs_marker_at_or_above(&rel),
+        has_vcs_marker_at_or_above(&canonical)
+    );
 }

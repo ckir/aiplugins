@@ -57,8 +57,18 @@ impl GlobFilter {
 /// Whether `walk_root` or any of its ancestors contains a `.git` (file or
 /// directory, as `ignore-0.4.34 src/dir.rs:379`) or a `.jj` (`:383-385`).
 /// It reads only whether those two names exist; it opens no file.
+///
+/// The ancestors are those of the canonical path, because that is the chain
+/// `ignore` itself walks (`add_parents` canonicalises the root,
+/// `ignore-0.4.34 src/dir.rs:213`). The lexical ancestors of a symlinked or
+/// relative root can name a repository that is not an ancestor of the real
+/// directory, and a false `true` makes `ignore` drop every `.gitignore`
+/// (`dir.rs:597-598`). A root that cannot be canonicalised gives `false`.
 pub fn has_vcs_marker_at_or_above(walk_root: &Path) -> bool {
-    walk_root
+    let Ok(canonical) = std::fs::canonicalize(walk_root) else {
+        return false;
+    };
+    canonical
         .ancestors()
         .any(|dir| dir.join(".git").metadata().is_ok() || dir.join(".jj").exists())
 }
