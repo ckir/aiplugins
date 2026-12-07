@@ -97,3 +97,57 @@ fn parse_needs_no_directory_and_the_query_runs_on_a_real_index() {
     assert!(hits_a[0].path.to_string_lossy().ends_with("a.txt"));
     assert_eq!(hits_b.len(), 2);
 }
+
+fn nested(depth: usize) -> String {
+    format!("{}a{}", "(".repeat(depth), ")".repeat(depth))
+}
+
+#[test]
+fn deeply_nested_parentheses_are_refused_quickly() {
+    let started = std::time::Instant::now();
+    let err = bad(&nested(64));
+    assert_eq!(err.code, Code::BadArgument);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert!(parse_file_query(&LanguageRef::English, &nested(8)).is_ok());
+    assert_eq!(bad(&nested(9)).code, Code::BadArgument);
+}
+
+#[test]
+fn overlong_query_is_refused_without_echo() {
+    let err = bad(&"a".repeat(4097));
+    assert_eq!(err.code, Code::BadArgument);
+    assert!(
+        !err.message.contains(&"a".repeat(100)),
+        "the message echoes the query"
+    );
+    assert!(parse_file_query(&LanguageRef::English, &"a".repeat(4096)).is_ok());
+}
+
+#[test]
+fn parentheses_inside_a_quoted_phrase_do_not_count() {
+    let text = format!("\"{}\"", "(".repeat(20));
+    assert!(parse_file_query(&LanguageRef::English, &text).is_ok());
+}
+
+#[test]
+fn stray_closers_do_not_underflow() {
+    let result = parse_file_query(&LanguageRef::English, ")))((a");
+    if let Err(e) = result {
+        assert_eq!(e.code, Code::BadArgument);
+    }
+}
+
+#[test]
+fn parsed_query_stems_like_the_index() {
+    let query = parse_file_query(&LanguageRef::English, "running").unwrap();
+    let (_tmp, index) = create_test_file_index(
+        &[("a.txt", "the build runs fast"), ("b.txt", "nothing")],
+        &FileIndexOptions::default(),
+    );
+    let hits = index
+        .search(&*query, &FileSearchOptions::default())
+        .unwrap()
+        .hits;
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].path.to_string_lossy().ends_with("a.txt"));
+}
