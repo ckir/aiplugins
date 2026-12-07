@@ -7,3 +7,9 @@
 // anti-circumvention). See both files at the repository root.
 
 //! The pore search engine.
+
+pub mod error;
+pub mod limits;
+
+pub use error::{Code, PoreError, Result};
+pub use limits::Limits;
