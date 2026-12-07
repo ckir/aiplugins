@@ -121,6 +121,10 @@ struct AncestorIgnores {
     /// Deepest first.
     matchers: Vec<Gitignore>,
     exclude: Option<Gitignore>,
+    /// The walk root, or a directory between it and the repository root, is itself
+    /// ignored by a shallower rule: git then ignores everything below it and no
+    /// deeper `!` line can re-include a file (capstone r6, BS-1).
+    blocked: bool,
 }
 
 impl AncestorIgnores {
@@ -132,26 +136,43 @@ impl AncestorIgnores {
                 break;
             }
         }
-        AncestorIgnores {
+        let mut this = AncestorIgnores {
             root: canonical_root.to_path_buf(),
             matchers,
             exclude: git_exclude_file(repo_root).map(|file| load_ignore_file(repo_root, &file)),
-        }
+            blocked: false,
+        };
+        this.blocked = canonical_root
+            .ancestors()
+            .take_while(|dir| *dir != repo_root)
+            .any(|dir| this.decide(dir, true) == Some(true));
+        this
     }
 
-    /// Whether git ignores `rel` (a path below the walk root).
-    fn ignores(&self, rel: &Path, is_dir: bool) -> bool {
-        let path = self.root.join(rel);
+    /// What the rules say about `path` itself: `Some(true)` ignored, `Some(false)`
+    /// whitelisted, `None` silent. The deepest matcher that has an opinion wins,
+    /// then `info/exclude`; a matcher rooted at `path` or below it has none.
+    fn decide(&self, path: &Path, is_dir: bool) -> Option<bool> {
         for matcher in self.matchers.iter().chain(self.exclude.iter()) {
-            let m = matcher.matched_path_or_any_parents(&path, is_dir);
+            if !path.starts_with(matcher.path()) || path == matcher.path() {
+                continue;
+            }
+            let m = matcher.matched(path, is_dir);
             if m.is_ignore() {
-                return true;
+                return Some(true);
             }
             if m.is_whitelist() {
-                return false;
+                return Some(false);
             }
         }
-        false
+        None
+    }
+
+    /// Whether git ignores `rel` (a path below the walk root). The directories
+    /// between the walk root and `rel` were already refused by the walk itself, so
+    /// only `rel`'s own level is decided here.
+    fn ignores(&self, rel: &Path, is_dir: bool) -> bool {
+        self.blocked || self.decide(&self.root.join(rel), is_dir) == Some(true)
     }
 }
 

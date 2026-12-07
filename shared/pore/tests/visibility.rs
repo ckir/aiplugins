@@ -432,3 +432,59 @@ fn a_git_file_with_a_commondir_supplies_info_exclude_below_the_root() {
     write(&repo, "src/ex.txt", "x");
     assert_eq!(walked(&repo.join("src")), vec!["keep.txt"]);
 }
+
+/// Capstone r6, BS-1: git does not let a deeper `!` line re-include a file inside a
+/// directory that a shallower rule ignores (`a/` in the repository's `.gitignore`).
+/// Walking from `repo/a/sub` must not yield it.
+#[test]
+fn a_whitelist_below_an_ignored_ancestor_directory_does_not_reinclude() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().canonicalize().unwrap();
+    mkdir(&repo, ".git");
+    write(&repo, ".gitignore", "a/\n");
+    write(&repo, "a/.gitignore", "!secret.txt\n");
+    write(&repo, "a/sub/secret.txt", "s");
+    assert!(walked(&repo).is_empty());
+    assert!(walked(&repo.join("a/sub")).is_empty());
+    assert!(walked(&repo.join("a")).is_empty());
+}
+
+/// A `!` line of a deeper ancestor still undoes a shallower FILE rule when no
+/// directory above the file is ignored, as in git.
+#[test]
+fn a_deeper_ancestor_whitelist_undoes_a_shallower_file_rule() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().canonicalize().unwrap();
+    mkdir(&repo, ".git");
+    write(&repo, ".gitignore", "secret.txt\n");
+    write(&repo, "a/.gitignore", "!secret.txt\n");
+    write(&repo, "a/b/secret.txt", "s");
+    write(&repo, "a/b/other.txt", "o");
+    assert_eq!(walked(&repo.join("a/b")), vec!["other.txt", "secret.txt"]);
+}
+
+/// A directory rule of the repository's `.gitignore` that names the walk root.
+#[test]
+fn a_walk_root_that_a_shallower_rule_ignores_yields_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().canonicalize().unwrap();
+    mkdir(&repo, ".git");
+    write(&repo, ".gitignore", "src/\n");
+    write(&repo, "src/x.txt", "x");
+    assert!(walked(&repo.join("src")).is_empty());
+}
+
+/// A relative `gitdir:` is taken relative to the repository root.
+#[test]
+fn a_relative_gitdir_supplies_info_exclude_below_the_root() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let repo = base.join("wt");
+    write(&repo, ".git", "gitdir: real.git\n");
+    mkdir(&repo, "real.git/info");
+    write(&repo, "real.git/commondir", ".\n");
+    write(&repo, "real.git/info/exclude", "ex.txt\n");
+    write(&repo, "src/keep.txt", "x");
+    write(&repo, "src/ex.txt", "x");
+    assert_eq!(walked(&repo.join("src")), vec!["keep.txt"]);
+}

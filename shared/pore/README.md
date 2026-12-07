@@ -80,8 +80,12 @@ macOS.
 - `.gitignore` handling: git rules are scoped to the repository that holds the canonical walk
   root (the nearest ancestor with a `.git` or `.jj`); rules above it do not apply. A nested
   `.git` or `.jj` below the root, even an empty file, does not end that scope, so a nested
-  repository over-excludes with the parent's rules (pinned by tests). A child `.gitignore`
-  whose `!` line undoes a parent's rule wins, as it does in git. Case-insensitive matching is
+  repository over-excludes with the parent's rules (pinned by tests). A `!` line of a child
+  `.gitignore` undoes a parent's rule as in git when both files are inside the walk or both
+  are above it; when the parent's rule is above the walk root and the child is at or below it
+  (`dir` below the repository root), the parent's rule stays, so `dir` can omit a file that
+  a walk from the repository root indexes (over-exclusion). A directory that a rule above
+  the walk root ignores makes everything below it ignored, as in git. Case-insensitive matching is
   not enabled, so on a case-insensitive file system a rule can miss a name that differs only in
   case (not measured on Windows or macOS).
 - `truncated` can be false when a full candidate window (4 x (limit + 1), at most 1000) is
