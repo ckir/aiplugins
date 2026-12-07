@@ -277,15 +277,16 @@ pub fn narrowed_walker(
         (Some(walk), _) => nearest_vcs_root(walk),
         _ => None,
     };
-    // The repository's `info/exclude` and the `.gitignore` files above the walk root
-    // are loaded here for every walk in a repository. The crate's own read of
-    // `info/exclude` stays on: it only ADDS ignores (a nested repository's private
-    // rules), because this struct is ANDed with it and a `!` line of a planted
-    // `sub/.git/info/exclude` cannot undo the repository's own; the crate resolves a
-    // relative `gitdir:` against the process directory and misses a submodule's
-    // file, which this struct covers.
+    // `info/exclude` is read here, never by the crate (`git_exclude(false)`): the
+    // crate reads the one of every `.git` below the root, resolves a relative
+    // `gitdir:` against the process directory and misses a submodule's file. At the
+    // repository root the file goes to the crate as an explicit ignore file, which
+    // ranks below every `.gitignore` as git does; below the root the ancestors'
+    // `.gitignore` files and the file are applied by `AncestorIgnores`, in git's
+    // order, and ANDed with the crate's walk of the subtree.
+    let at_root = matches!((&canonical, repo_root), (Some(root), Some(repo)) if root == repo);
     let ancestors = match (&canonical, repo_root) {
-        (Some(root), Some(repo)) => Some(AncestorIgnores::load(root, repo)),
+        (Some(root), Some(repo)) if root != repo => Some(AncestorIgnores::load(root, repo)),
         _ => None,
     };
     let walk_root_owned = walk_root.to_path_buf();
@@ -297,7 +298,7 @@ pub fn narrowed_walker(
         .ignore(false)
         .git_global(true)
         .git_ignore(true)
-        .git_exclude(true)
+        .git_exclude(false)
         .parents(repo_root.is_none())
         .require_git(false)
         .follow_links(false)
@@ -315,6 +316,15 @@ pub fn narrowed_walker(
                             })
                 })
         });
+    if let (true, Some(repo)) = (at_root, repo_root) {
+        if let Some(file) =
+            git_exclude_file(repo).filter(|f| f.metadata().is_ok_and(|m| m.is_file()))
+        {
+            // Explicit ignore files are anchored at the walker's current directory.
+            builder.current_dir(repo);
+            let _ = builder.add_ignore(file);
+        }
+    }
     builder
 }
 
