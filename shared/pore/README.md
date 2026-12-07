@@ -80,7 +80,14 @@ macOS.
   canonical walk root. A nested repository below a non-git root over-excludes with the
   parent's `.gitignore` rules (pinned by a test).
 - `truncated` can be false when a full candidate window (4 x (limit + 1), at most 1000) is
-  entirely filtered by the threshold or by vanished files while more matches exist.
+  entirely filtered out by vanished files while more matches exist. The threshold cannot
+  cause it: scores are sorted, so once a candidate is at or below the threshold every later
+  one is too.
+- A FIFO named `.gitignore`, `.ignore` or `.git` planted in the tree blocks the `ignore`
+  crate's open of it, outside the safe-open and the deadline check, while the exclusive cache
+  lock is held; every other call on that cache then returns `busy`. PR 2 must bound it with
+  a timeout.
+- A line of a hit is cut at 2000 bytes (at a character boundary) and ends in `...`.
 - `aggregate` returns at most 10 buckets (tantivy's default) without saying so.
 - An orphaned jq worker keeps running if the parent process dies mid-filter. No
   parent-death signal is set on purpose, because `PR_SET_PDEATHSIG` fires when the spawning

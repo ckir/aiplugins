@@ -25,6 +25,11 @@ All notable changes to the `pore` engine crate are documented here.
   `strflocaltime`, caps on outputs, bytes and lines, a timeout, kill, and containment of
   hangs, huge allocations, stack overflows and `halt`.
 - `search`, `index_status` and `index_clear` with the two-phase lock protocol.
+- Fixes found in the whole-branch review: a renamed file or a file that arrives with an old
+  mtime is indexed, any failed update of a cache purges it, line numbers no longer drift after a
+  token of 40 bytes or more, a line of a hit is cut at 2000 bytes and a hit over the output
+  budget on its own is skipped, the jq child starts with an empty environment, and a Windows
+  `dir` keeps its drive or share.
 - Measurements on Linux for index time and memory, regex cost and the final limits, recorded in
   spec section 14. Windows and macOS are not measured.
 

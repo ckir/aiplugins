@@ -224,11 +224,11 @@ Generated tree, 10 000 files of 4 KiB (about 40 MB), deterministic text; and thi
 | Peak RSS | 187 132 KiB (187 092 to 187 132 KiB; about 183 MiB) | 60 416 KiB (59 576 to 60 416 KiB) |
 | Cache size | 43 894 390 bytes (43 894 390 to 43 940 142; about 1.1 times the source) | 6 119 469 bytes (6 119 469 to 6 146 036) |
 | Update with no changes (indexed 0, no commit, no metadata write) | 0.230 and 0.248 s | 0.036 and 0.043 s |
-| Plain search (1000 hits on the generated tree) | 0.033 and 0.039 s | 0.002 and 0.003 s |
+| Plain search (`filename_only: true`, `limit: 1_000_000`; on the generated tree the 1000 hits are the candidate-window cap `min(4*(limit+1), 1000)`, `shared/pore/src/file.rs:937`, not a match count; 4 hits on this repository) | 0.033 and 0.039 s | 0.002 and 0.003 s |
 
 On the generated tree 10 000 files were indexed and none skipped.
 
-Extrapolation for the default file cap (50 000 files of 4 KiB): about 14 s of indexing and a cache of about 220 MB, inside the 30 s deadline and the 512 MiB cache budget with a margin of about 2 and 2.3 times on this machine. This is an extrapolation, not a measurement.
+Extrapolation for the default file cap (50 000 files of 4 KiB): about 14 s of indexing and a cache of about 220 MB, inside the 30 s deadline and the 512 MiB cache budget with a margin of about 2 and 2.4 times on this machine (536 870 912 / (5 x 43 894 390) = 2.45 for the cache budget). This is an extrapolation, not a measurement.
 
 Final limits (`Limits::default()` and `JqLimits::default()` in `shared/pore/src/limits.rs`). Decision: the Task 1 values stay; only their doc comments changed from "provisional" to "measured on Linux, see spec section 14".
 
@@ -241,7 +241,7 @@ Final limits (`Limits::default()` and `JqLimits::default()` in `shared/pore/src/
 | `writer_bytes` | 50 000 000 | kept (spec 2: upstream's 50 MB writer) |
 | `max_lines_per_hit` | 20 | Task 1 value, not re-measured |
 | `default_limit` | 20 | spec 5 |
-| `max_limit` | 100 | spec 5; test `default_limit_keeps_default_below_max` in `limits.rs` |
+| `max_limit` | 100 | spec 5; test `default_limits_keep_default_below_max` in `limits.rs` |
 | `max_output_bytes` | 200 000 | Task 1 value, not re-measured |
 | `walk_threads` | 0 | Task 1 value, not re-measured |
 | jq `max_items` | 1000 | Task 1 value, not re-measured |
@@ -256,15 +256,15 @@ Not measured: Windows, macOS, slow disks, a cold file cache, files near the 1 Mi
 
 ### 14.3 Item 5: regex cost
 
-Measured on the 10 000-file index, release build, two runs (`shared/pore/tests/measure.rs`).
+Measured on the 10 000-file index, release build, two runs (`shared/pore/tests/measure.rs`). The timed search is `filename_only: true` with `limit: 1_000_000`, so it covers the term walk and the candidate collection but not the position scan or the line reads. "1000 hits" is the candidate-window cap `min(4*(limit+1), 1000)` (`shared/pore/src/file.rs:937`) being reached, not a count of matching files.
 
-| Pattern | Time, two runs | Hits |
+| Pattern | Time, two runs | Hits (candidate-window cap) |
 |---|---|---|
 | `contents:/(a\|aa)+b/` | 0.024 and 0.022 s | 1000 |
-| `contents:/.*.*.*.*x/` | 0.026 and 0.023 s | not recorded |
-| `contents:/[a-z]{1,200}x/` | 0.027 and 0.030 s | not recorded |
+| `contents:/.*.*.*.*x/` | 0.026 and 0.023 s | 1000 |
+| `contents:/[a-z]{1,200}x/` | 0.027 and 0.030 s | 1000 |
 
-On this repository's tree the same three took 0.003, 0.034 and 0.024 s (one run each).
+On this repository's tree the same three took 0.003 and 0.004 s (10 hits), 0.034 and 0.035 s (600 hits) and 0.024 and 0.028 s (590 hits), two runs each.
 
 Alternations of random 6-letter words: 50, 100, 150 and 200 words ran in 0.001 to 0.002 s (0 hits). 300, 400 and 583 words (583 is the largest that fits the 4096-byte query cap, `MAX_QUERY_BYTES` in `shared/pore/src/query.rs:21`) return `bad_argument` through the query parser. Built directly with tantivy's `RegexQuery::from_pattern`, 583 and 10 000 words return a `regex_compile` error before any search: "Compiled regex exceeds size limit of 1000 states" (tantivy-0.26.2, regex query). So the 10 000-alternation pattern of 11.5 cannot be built at all: it is refused, not slow.
 
@@ -337,4 +337,5 @@ Spec text now contradicted (owner has not approved an edit):
 2. **Hostile regex, residual.** Only the patterns of 14.3 were measured, on a generated tree with a small vocabulary. A hostile pattern on a very large real term dictionary is not measured.
 3. **Orphaned worker.** An orphaned jq worker keeps running if the parent process dies mid-filter. No parent-death signal is set on purpose, because `PR_SET_PDEATHSIG` fires when the spawning thread exits. PR 2 decides the hardening.
 4. **Unmeasured platforms.** Windows and macOS are `not measured` and the Windows code is compile-checked only (14.5); the Windows parent-directory swap race in `safe_open` is narrowed, not closed (std only, no unsafe). The oldest supported Linux kernel and the `openat2` fallback are not measured either.
-5. **Other deferred minors.** `.gitignore` handling (decision 9: `require_git` is on when a `.git` or `.jj` exists at or above the canonical walk root; a nested repository below a non-git root over-excludes with the parent's rules, pinned by a test); `truncated` can be false when a full candidate window (4 x (limit + 1), at most 1000) is entirely filtered by the threshold or by vanished files while more matches exist; nesting deeper than about 126 levels in a jq input or output is `jq_failed`.
+5. **Other deferred minors.** `.gitignore` handling (decision 9: `require_git` is on when a `.git` or `.jj` exists at or above the canonical walk root; a nested repository below a non-git root over-excludes with the parent's rules, pinned by a test); `truncated` can be false when a full candidate window (4 x (limit + 1), at most 1000) is entirely filtered out by vanished files while more matches exist (scores are sorted, so the threshold alone cannot cause it: once a candidate is at or below it, every later one is too, and `false` is then correct); nesting deeper than about 126 levels in a jq input or output is `jq_failed`.
+6. **A FIFO named `.gitignore`, `.ignore` or `.git` blocks the walk (known limitation).** The `ignore` crate opens ignore files with a plain `File::open` (`ignore-0.4.34 src/gitignore.rs:410`, `dir.rs:1101`), which blocks on a FIFO and follows symlinks, outside the safe-open and outside the deadline check (which runs per file). A FIFO planted in the tree (from a tarball, or locally) blocks the walk of `prepare` or of the update for good; during the update the exclusive cache lock is held, so every other call on that cache returns `busy`. PR 2 must bound it with a timeout and grace handling (6.6). Measured with ripgrep 15.2.0, which uses the same crate: `timeout 3 rg -l needle .` in a directory whose `.gitignore` is a FIFO exits 124.

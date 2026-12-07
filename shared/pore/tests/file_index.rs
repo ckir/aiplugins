@@ -841,7 +841,7 @@ fn line_numbers_do_not_drift_after_a_long_token() {
     // A 64-character hash is one token above the 40-byte filter. The filter drops
     // it without renumbering, so the line count must not lose a position for it.
     let hash = "a".repeat(32) + &"b".repeat(32);
-    let hashes = vec![hash.as_str(); 10].join(" ");
+    let hashes = [hash.as_str(); 10].join(" ");
     let content = format!("{hashes}\nsecond line has words\nthe needle is here\nlast line");
     let (_tmp, index) = create_test_file_index(
         &[("lock.txt", content.as_str())],
@@ -922,10 +922,8 @@ fn a_hit_over_the_budget_on_its_own_is_skipped_not_fatal() {
 fn a_long_line_is_cut_on_a_character_boundary() {
     // 3000 two-byte characters in one line.
     let line = format!("needle {}", "é".repeat(3_000));
-    let (_tmp, index) = create_test_file_index(
-        &[("long.txt", line.as_str())],
-        &FileIndexOptions::default(),
-    );
+    let (_tmp, index) =
+        create_test_file_index(&[("long.txt", line.as_str())], &FileIndexOptions::default());
     let results = search_file_index(&index, "needle", &FileSearchOptions::default());
     let text = &results[0].lines[0].text;
     assert!(text.len() <= 2_003, "{}", text.len());

@@ -722,7 +722,11 @@ fn too_large_update_of_a_cached_workspace_purges_the_cache() {
     // The tree grows past the cap: the update indexes files it meets before the
     // cap, then fails. Whatever it wrote must not stay behind.
     for i in 0..6 {
-        write(&f.root, &format!("new{i}.txt"), &format!("needle fresh {i}"));
+        write(
+            &f.root,
+            &format!("new{i}.txt"),
+            &format!("needle fresh {i}"),
+        );
     }
     f.env.limits.max_files = 3;
     let e = search(&f.env, &req("needle")).unwrap_err();
