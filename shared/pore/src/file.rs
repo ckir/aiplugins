@@ -606,7 +606,17 @@ impl FileIndex {
         // than this and is picked up by the next update.
         let started = Utc::now();
 
-        let outcome = self.walk_and_write(ctl, &walk_dir, filter, &writer);
+        // Read before the walk: a path with no document is changed whatever its
+        // mtime says (a rename or a file that arrives with an old mtime).
+        let indexed_paths = match self.indexed_paths() {
+            Ok(paths) => paths,
+            Err(e) => {
+                abandon(writer, style);
+                return Err(e);
+            }
+        };
+
+        let outcome = self.walk_and_write(ctl, &walk_dir, filter, &writer, &indexed_paths);
         let (live, mut report) = match outcome {
             Ok(done) => done,
             Err(e) => {
@@ -615,7 +625,7 @@ impl FileIndex {
             }
         };
 
-        let removed = match self.remove_stale(&writer, &live) {
+        let removed = match self.remove_stale(&writer, &indexed_paths, &live) {
             Ok(removed) => removed,
             Err(e) => {
                 abandon(writer, style);
@@ -663,6 +673,7 @@ impl FileIndex {
         walk_dir: &Path,
         filter: visibility::GlobFilter,
         writer: &IndexWriter<PoreFileEntry>,
+        indexed_paths: &HashSet<String>,
     ) -> Result<(HashSet<String>, UpdateReport)> {
         let mut builder = visibility::walker(walk_dir, self.limits.walk_threads);
         builder.filter_entry(move |entry| {
@@ -738,7 +749,7 @@ impl FileIndex {
                     return WalkState::Continue;
                 };
                 let modified: DateTime<Utc> = modified.into();
-                if !ctl.rebuild && modified <= last_update {
+                if !ctl.rebuild && modified <= last_update && indexed_paths.contains(stored) {
                     if let Ok(mut set) = live.lock() {
                         set.insert(stored.to_string());
                     }
@@ -802,26 +813,31 @@ impl FileIndex {
         ))
     }
 
-    /// Deletes the document of every indexed path that is not in `live` and
-    /// returns how many there were.
-    fn remove_stale(
-        &self,
-        writer: &IndexWriter<PoreFileEntry>,
-        live: &HashSet<String>,
-    ) -> Result<usize> {
+    /// The path of every document of the committed index.
+    fn indexed_paths(&self) -> Result<HashSet<String>> {
         let searcher = self.manual_reader()?.searcher();
         let addresses = searcher
             .search(&AllQuery, &DocSetCollector)
             .map_err(internal)?;
-        let mut stale: HashSet<String> = HashSet::new();
+        let mut paths: HashSet<String> = HashSet::new();
         for address in addresses {
             let doc: tantivy::TantivyDocument = searcher.doc(address).map_err(internal)?;
             if let Some(path) = doc.get_first(self.filepath).and_then(|v| v.as_str()) {
-                if !live.contains(path) {
-                    stale.insert(path.to_string());
-                }
+                paths.insert(path.to_string());
             }
         }
+        Ok(paths)
+    }
+
+    /// Deletes the document of every path in `indexed` that is not in `live` and
+    /// returns how many there were.
+    fn remove_stale(
+        &self,
+        writer: &IndexWriter<PoreFileEntry>,
+        indexed: &HashSet<String>,
+        live: &HashSet<String>,
+    ) -> Result<usize> {
+        let stale: Vec<&String> = indexed.iter().filter(|p| !live.contains(*p)).collect();
         for path in &stale {
             writer.delete_term(Term::from_field_text(self.filepath, path));
         }

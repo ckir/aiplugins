@@ -79,8 +79,6 @@ macOS.
 - `.gitignore` handling: `require_git` is on when a `.git` or `.jj` exists at or above the
   canonical walk root. A nested repository below a non-git root over-excludes with the
   parent's `.gitignore` rules (pinned by a test).
-- A document deleted because a file was transiently unreadable during an update is not
-  re-indexed until its mtime changes or `rebuild` is used.
 - `truncated` can be false when a full candidate window (4 x (limit + 1), at most 1000) is
   entirely filtered by the threshold or by vanished files while more matches exist.
 - `aggregate` returns at most 10 buckets (tantivy's default) without saying so.

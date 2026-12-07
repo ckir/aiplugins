@@ -1020,3 +1020,31 @@ fn cancel_waits_for_a_merge_in_flight() {
         );
     }
 }
+
+#[test]
+fn renamed_file_is_indexed_under_the_new_path() {
+    // A rename keeps the mtime, so the new path looks unchanged by its mtime.
+    let (tmp, mut index) = create_test_file_index(
+        &[("a.rs", "renamedtoken content")],
+        &FileIndexOptions::default(),
+    );
+    let root = root_of(&tmp);
+    fs::rename(root.join("a.rs"), root.join("b.rs")).unwrap();
+    update_with(&mut index, false).unwrap();
+    assert_eq!(paths(&index, "renamedtoken"), ["b.rs"]);
+}
+
+#[test]
+fn file_arriving_with_an_old_mtime_is_indexed() {
+    // `cp -p`, `rsync -a`, `tar x` and a `mv` from outside the tree bring an old mtime.
+    let (tmp, mut index) = create_test_file_index(
+        &[("first.txt", "first content")],
+        &FileIndexOptions::default(),
+    );
+    let copy = root_of(&tmp).join("copy.txt");
+    fs::write(&copy, "arrivedtoken content").unwrap();
+    set_mtime(&copy, SystemTime::now() - Duration::from_secs(86_400));
+    update_with(&mut index, false).unwrap();
+    assert_eq!(paths(&index, "arrivedtoken"), ["copy.txt"]);
+    assert_eq!(paths(&index, "first"), ["first.txt"]);
+}
