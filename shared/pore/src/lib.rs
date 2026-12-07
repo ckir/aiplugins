@@ -20,6 +20,7 @@ pub mod layout;
 pub mod limits;
 pub mod location;
 pub mod lock;
+pub mod query;
 pub mod roots;
 pub mod safe_open;
 pub mod visibility;
