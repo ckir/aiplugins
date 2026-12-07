@@ -930,3 +930,21 @@ fn a_long_line_is_cut_on_a_character_boundary() {
     assert!(text.ends_with("..."));
     assert!(text.starts_with("needle é"));
 }
+
+/// Capstone r2, A2: a query handed over as `&Box<dyn Query>` is a `Box`, not a
+/// `BooleanQuery`, and must still skip its negated clauses.
+#[test]
+fn a_boxed_query_skips_negated_clauses_too() {
+    let mut body = String::new();
+    for _ in 0..25 {
+        body.push_str("foo only\n");
+    }
+    body.push_str("actualneedle\n");
+    let (_tmp, index) =
+        create_test_file_index(&[("main.rs", body.as_str())], &FileIndexOptions::default());
+    let query = parse_query(&index, "+actualneedle -\"foo bar\"");
+    let out = index.search(&query, &FileSearchOptions::default()).unwrap();
+    assert_eq!(out.hits.len(), 1);
+    let numbers: Vec<u32> = out.hits[0].lines.iter().map(|l| l.number).collect();
+    assert_eq!(numbers, vec![26]);
+}

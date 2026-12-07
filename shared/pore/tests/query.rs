@@ -123,24 +123,39 @@ fn overlong_query_is_refused_without_echo() {
     assert!(parse_file_query(&LanguageRef::English, &"a".repeat(4096)).is_ok());
 }
 
-/// Quotes are not tracked: Tantivy reads `\"`, `'"'` and `field:/"/` without
-/// opening a phrase, so brackets after them still nest (capstone r1, M1: 17
-/// levels behind `\"` parsed for 2 s). Every bracket counts, quoted or not.
+/// The cap counts every `(`, whatever surrounds it. Tantivy reads `\"`, `'"'` and
+/// `field:/"/` without opening a phrase and a `)` inside a quote or a regex is not
+/// a closer for it, so a lexer that tracks quotes or depth can be made to hide
+/// nesting (capstone r1 M1: 17 levels behind `\"` parsed for 2 s; r2 A1: groups
+/// of 7 `(` each followed by a quoted run of `)` reset a depth counter).
 #[test]
-fn brackets_count_wherever_a_quote_appears() {
+fn every_open_paren_counts_wherever_quotes_and_closers_are() {
+    let reset = format!("{}x \")))))))\" ", "(".repeat(7)).repeat(4);
+    let mut hostile = vec![reset];
     for prefix in ["\\\" ", "'\"' ", "contents:/\"/ ", "\"x\" \""] {
+        hostile.push(format!("{prefix}{}", nested(17)));
+    }
+    for text in hostile {
         let started = std::time::Instant::now();
-        let err = bad(&format!("{prefix}{}", nested(17)));
-        assert_eq!(err.code, Code::BadArgument, "{prefix}");
+        let err = bad(&text);
+        assert_eq!(err.code, Code::BadArgument, "{text}");
         assert!(
             started.elapsed() < std::time::Duration::from_secs(1),
-            "{prefix}"
+            "{text}"
         );
     }
-    let text = format!("\"{}\"", "(".repeat(20));
-    assert_eq!(bad(&text).code, Code::BadArgument);
+    let quoted = format!("\"{}\"", "(".repeat(20));
+    assert_eq!(bad(&quoted).code, Code::BadArgument);
     let shallow = format!("\"{}\"", "(".repeat(8));
     assert!(parse_file_query(&LanguageRef::English, &shallow).is_ok());
+}
+
+/// Only `(` recurses in Tantivy's grammar, so `[` and `{` are not counted: a
+/// code regex with many character classes and repeat counts is a normal query.
+#[test]
+fn square_and_curly_brackets_are_not_counted() {
+    let regex = "contents:/[a-z]{1,4}_[a-z]{1,4}_[a-z]{1,4}_[a-z]{1,4}_[a-z]{1,4}/";
+    assert!(parse_file_query(&LanguageRef::English, regex).is_ok());
 }
 
 #[test]

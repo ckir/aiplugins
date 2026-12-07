@@ -231,8 +231,38 @@ fn missing_path_inside_roots_is_not_found() {
     let abs = roots[0].join("missing").join("deeper");
     let e = select(&roots, abs.to_str()).unwrap_err();
     assert_eq!(e.code, Code::NotFound);
-    let e = select(&roots, Some("missing/../also-missing")).unwrap_err();
-    assert_eq!(e.code, Code::NotFound);
+}
+
+/// `..` is refused before the file system is touched, so the answer cannot say
+/// whether a path outside the roots exists (capstone r2, B1:
+/// `/etc/passwd/../../<root>` was Ok and `/etc/missing/../../<root>` NotFound).
+#[test]
+fn dotdot_is_refused_whatever_exists() {
+    let parent = TempDir::new().unwrap();
+    let root = parent.path().join("root");
+    fs::create_dir(&root).unwrap();
+    fs::write(parent.path().join("regular.txt"), "x").unwrap();
+    fs::create_dir(root.join("sub")).unwrap();
+    let roots = vec![canon(&root)];
+    let base = canon(parent.path());
+    let name = roots[0].file_name().unwrap().to_str().unwrap().to_string();
+    let existing = format!("{}/regular.txt/../{name}", base.display());
+    let missing = format!("{}/no-such-file/../{name}", base.display());
+    let mut messages = Vec::new();
+    for dir in [
+        existing.as_str(),
+        missing.as_str(),
+        "../regular.txt/../root",
+        "../no-such/../root",
+        "sub/..",
+        "missing/../also-missing",
+        "sub/../sub",
+    ] {
+        let e = select(&roots, Some(dir)).unwrap_err();
+        assert_eq!(e.code, Code::OutsideRoots, "{dir}");
+        messages.push(e.message.replace(dir, "<dir>"));
+    }
+    assert!(messages.windows(2).all(|w| w[0] == w[1]), "{messages:?}");
 }
 
 #[cfg(unix)]

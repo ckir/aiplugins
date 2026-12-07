@@ -1328,3 +1328,30 @@ fn a_hit_within_two_bytes_of_the_budget_is_skipped_not_fatal() {
         assert!(truncated(&r), "max {max}");
     }
 }
+
+/// Capstone r2, A2: the words of a negated phrase add no lines to a hit, however
+/// the query reaches the engine (a `Box<dyn Query>` passed by reference is a
+/// `Box`, not a `BooleanQuery`).
+#[test]
+fn negated_terms_add_no_lines() {
+    let mut body = String::new();
+    for _ in 0..25 {
+        body.push_str("foo only\n");
+    }
+    body.push_str("actualneedle\n");
+    let f = fx(&[("main.rs", &body)]);
+    let r = search(&f.env, &req("+actualneedle -\"foo bar\"")).unwrap();
+    let hit = &as_json(&r)["hits"][0];
+    let lines = hit["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "{hit}");
+    assert_eq!(lines[0]["number"], 26);
+}
+
+/// Capstone r2, L2: an overflowing boost gives a finite score, never `null`.
+#[test]
+fn an_overflowing_boost_gives_a_finite_score() {
+    let f = fx(&[("a.txt", "needle one")]);
+    let r = search(&f.env, &req(&format!("needle^{}", "9".repeat(40)))).unwrap();
+    let score = &as_json(&r)["hits"][0]["score"];
+    assert!(score.is_number(), "{score}");
+}

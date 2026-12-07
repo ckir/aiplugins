@@ -63,7 +63,7 @@ section 14).
 | jq line bytes, filter bytes, input bytes | 65 536, 4096, 1 048 576 |
 | jq memory (Linux only) | 536 870 912 bytes |
 | jq timeout | 5 s |
-| Query bytes, bracket nesting | 4096, 8 |
+| Query bytes, `(` characters | 4096, 8 |
 
 ## Platforms
 

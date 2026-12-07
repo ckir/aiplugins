@@ -20,20 +20,24 @@ use crate::language::LanguageRef;
 /// The longest query accepted, in bytes.
 pub const MAX_QUERY_BYTES: usize = 4096;
 
-/// The deepest bracket nesting accepted. Tantivy's parser takes exponential time
-/// on nested brackets, so the depth is bounded before it runs.
-pub const MAX_QUERY_NESTING: usize = 8;
+/// The most `(` characters accepted anywhere in a query. Tantivy's parser takes
+/// exponential time on nested parentheses (depth 14 took 0.5 s and depth 18 took
+/// 8 s in a debug build), so the count is bounded before it runs. Only `(`
+/// recurses in its grammar: `[` and `{` delimit flat ranges and sets, which a
+/// 18-deep probe parsed in microseconds.
+pub const MAX_QUERY_PARENS: usize = 8;
 
-/// Rejects a query that is too long or nests brackets too deeply, without
-/// echoing the query. Nesting is the most `(`, `[` or `{` open at once, counted
-/// lexically over the whole text, quotes included; a stray closer never goes
-/// below zero.
+/// Rejects a query that is too long or has too many `(`, without echoing the
+/// query.
 ///
-/// Quotes are deliberately not tracked. Tantivy also reads `\"`, `'"'` and
-/// `field:/"/` without opening a phrase, so a lexer that hides brackets after a
-/// `"` can be made to hide them while Tantivy still nests (measured: 17
-/// levels behind `\"` parsed for 2 s). Counting every bracket can only
-/// over-count, which errs on the side of refusing.
+/// The count covers the whole text and ignores quotes and closers on purpose.
+/// Tantivy also reads `\"`, `'"'` and `field:/"/` without opening a phrase, and
+/// a `)` inside a quote or a regex is not a closer for it, so any lexer that
+/// tracks quotes or depth can be made to disagree with Tantivy and hide nesting
+/// (measured: 17 levels behind `\"` parsed for 2 s, and groups of 7 `(` each
+/// followed by a quoted run of `)` reset a depth counter while Tantivy's groups
+/// stayed open). Any nesting depth Tantivy reaches needs that many `(`, so the
+/// count is an upper bound on it whatever the lexing, and it can only over-count.
 fn check_limits(text: &str) -> Result<()> {
     if text.len() > MAX_QUERY_BYTES {
         return Err(PoreError::new(
@@ -41,21 +45,10 @@ fn check_limits(text: &str) -> Result<()> {
             format!("query is longer than {MAX_QUERY_BYTES} bytes"),
         ));
     }
-    let (mut depth, mut max_depth) = (0usize, 0usize);
-    for c in text.chars() {
-        match c {
-            '(' | '[' | '{' => {
-                depth += 1;
-                max_depth = max_depth.max(depth);
-            }
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    if max_depth > MAX_QUERY_NESTING {
+    if text.chars().filter(|&c| c == '(').count() > MAX_QUERY_PARENS {
         return Err(PoreError::new(
             Code::BadArgument,
-            format!("query nests brackets deeper than {MAX_QUERY_NESTING} levels"),
+            format!("query has more than {MAX_QUERY_PARENS} `(` characters"),
         ));
     }
     Ok(())
@@ -72,7 +65,7 @@ fn check_limits(text: &str) -> Result<()> {
 ///
 /// # Errors
 /// `Code::BadArgument` for a blank query, for one longer than
-/// [`MAX_QUERY_BYTES`] or nested deeper than [`MAX_QUERY_NESTING`], for a query Tantivy cannot parse (the
+/// [`MAX_QUERY_BYTES`] or with more than [`MAX_QUERY_PARENS`] `(`, for a query Tantivy cannot parse (the
 /// message repeats the query and explains the `:` and quoting rules) and for an
 /// unknown field. `Code::Internal` if the throwaway index cannot be built.
 pub fn parse_file_query(language: &LanguageRef, text: &str) -> Result<Box<dyn Query>> {

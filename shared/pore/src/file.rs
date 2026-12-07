@@ -946,6 +946,14 @@ impl FileIndex {
         // is decided after the threshold and the safe-open filtering.
         let mut survivors: Vec<(DocResult, tantivy::TantivyDocument, PathBuf)> = Vec::new();
         for (score, address) in top_docs {
+            // A boost such as `a^<40 nines>` overflows to infinity, which
+            // serializes as `null`. Made finite before the threshold test, so the
+            // test and the hit see the same number.
+            let score = if score.is_nan() {
+                0.0
+            } else {
+                score.clamp(f32::MIN, f32::MAX)
+            };
             if score <= opts.threshold {
                 continue;
             }

@@ -23,10 +23,10 @@ use std::{
 
 use tantivy::{
     postings::Postings,
-    query::Query,
-    schema::IndexRecordOption,
+    query::{BooleanQuery, Occur, Query},
+    schema::{Field, IndexRecordOption},
     tokenizer::{SimpleTokenizer, TextAnalyzer},
-    DocAddress, DocSet, Searcher, TERMINATED,
+    DocAddress, DocSet, Searcher, Term, TERMINATED,
 };
 
 use crate::error::Result;
@@ -63,6 +63,39 @@ pub struct DocResult {
     pub address: DocAddress,
 }
 
+/// The terms of `query` that a matching document contains, in the `contents`
+/// field only.
+///
+/// `read_postings` looks a term up by its value alone, so a term of another
+/// field (`ext:rs`) would match the same token in the contents and add lines the
+/// query never asked for. Tantivy's `BooleanQuery::query_terms` also ignores the
+/// occurrence of a clause, so the terms of a `MustNot` clause (`-"foo bar"`,
+/// whose single words can appear in a matching document) would add lines too:
+/// those clauses are skipped here.
+///
+/// Limitation: a `BoostQuery` keeps its inner query private, so a boosted group
+/// that holds a `MustNot` clause (`(+a -"b c")^2`) falls back to `query_terms`
+/// and still collects the negated terms.
+fn positive_terms(query: &dyn Query, contents: Field, out: &mut Vec<Term>) {
+    // Tantivy implements `Query` for `Box<dyn Query>`, so a caller that passes
+    // `&boxed` hands over the box itself, which is not a `BooleanQuery`.
+    if let Some(inner) = query.downcast_ref::<Box<dyn Query>>() {
+        positive_terms(&**inner, contents, out);
+    } else if let Some(boolean) = query.downcast_ref::<BooleanQuery>() {
+        for (occur, clause) in boolean.clauses() {
+            if *occur != Occur::MustNot {
+                positive_terms(&**clause, contents, out);
+            }
+        }
+    } else {
+        query.query_terms(&mut |term, _| {
+            if term.field() == contents {
+                out.push(term.clone());
+            }
+        });
+    }
+}
+
 /// Collects token positions for each matched document.
 ///
 /// Iterates over all index segments and postings to extract term positions
@@ -89,15 +122,7 @@ pub fn get_search_results(
         position_map.insert(result.address, BinaryHeap::new());
     }
     let mut terms = Vec::new();
-    // Only terms of the contents field: `read_postings` looks a term up by its
-    // value alone, so a term of another field (`ext:rs`) would match the same
-    // token in the contents and add lines the query never asked for.
-    let contents = *index.contents();
-    query.query_terms(&mut |term, _| {
-        if term.field() == contents {
-            terms.push(term.clone());
-        }
-    });
+    positive_terms(query, *index.contents(), &mut terms);
     // this buffer will be used to request for positions
     let mut positions: Vec<u32> = Vec::with_capacity(100);
     for (segment_ord, segment_reader) in searcher.segment_readers().iter().enumerate() {

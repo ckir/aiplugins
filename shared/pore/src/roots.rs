@@ -120,13 +120,28 @@ pub fn select(roots: &[PathBuf], dir: Option<&str>) -> Result<Selected> {
         });
     };
     let given = Path::new(dir);
-    // `C:foo` is neither absolute nor relative on Windows: joining it replaces
-    // the first root and canonicalizing it reads the process directory of drive C,
-    // not the first root. Refused the way an outside path is.
-    if !given.is_absolute() && matches!(given.components().next(), Some(Component::Prefix(_))) {
+    // Two forms are refused before the file system is touched, so that the
+    // answer cannot depend on what exists:
+    // - `..`. Resolving it walks real directories, so `/etc/passwd/../../<root>`
+    //   and `/etc/missing/../../<root>` would answer differently and tell whether
+    //   a path outside the roots exists (capstone r2, B1). A caller names the
+    //   directory directly.
+    // - `C:foo`, which is neither absolute nor relative on Windows: joining it
+    //   replaces the first root and canonicalizing it reads the process directory
+    //   of drive C, not the first root.
+    let drive_relative =
+        !given.is_absolute() && matches!(given.components().next(), Some(Component::Prefix(_)));
+    if drive_relative
+        || given
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
         return Err(PoreError::new(
             Code::OutsideRoots,
-            format!("dir `{dir}` is outside every root"),
+            format!(
+                "dir `{dir}` is not accepted: it has `..` or a drive-relative prefix; \
+                 name the directory directly"
+            ),
         ));
     }
     let joined = if given.is_absolute() {
@@ -182,9 +197,9 @@ fn resolve(path: &Path) -> (PathBuf, bool) {
                 prefix.push(c.as_os_str());
             }
             Component::CurDir => {}
-            Component::ParentDir => {
-                prefix.pop();
-            }
+            // `select` refuses `..` before it calls this function, so it cannot
+            // happen here; if it ever does, the path cannot be placed in a root.
+            Component::ParentDir => return (PathBuf::new(), false),
             Component::Normal(name) => {
                 let next = prefix.join(name);
                 if exists && fs::symlink_metadata(&next).is_ok() {
