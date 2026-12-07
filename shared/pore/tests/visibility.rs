@@ -1,0 +1,255 @@
+// Copyright 2026 Costas Kirgoussios
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+//
+// Source-available software. It is NOT open source.
+// Licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE) together
+// with the additional terms in LICENSE-ADDENDUM (evaluation grant,
+// anti-circumvention). See both files at the repository root.
+
+//! Walk rules, glob filter and root-chain visibility (spec 6.2).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use pore::visibility::{ensure_visible, walker, GlobFilter};
+use pore::Code;
+use tempfile::TempDir;
+
+fn write(root: &Path, rel: &str, body: &str) {
+    let p = root.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, body).unwrap();
+}
+
+fn mkdir(root: &Path, rel: &str) {
+    fs::create_dir_all(root.join(rel)).unwrap();
+}
+
+/// Relative paths of every file the walker yields, sorted.
+fn walked(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in walker(root, 1).build() {
+        let entry = entry.unwrap();
+        if entry.file_type().is_some_and(|t| t.is_file()) {
+            let rel = entry.path().strip_prefix(root).unwrap();
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    out.sort();
+    out
+}
+
+fn globs(patterns: &[&str]) -> Vec<String> {
+    patterns.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn glob_include_narrows_files() {
+    let dir = TempDir::new().unwrap();
+    let f = GlobFilter::new(dir.path(), &globs(&["*.rs"])).unwrap();
+    assert!(f.passes(&dir.path().join("a.rs"), false));
+    assert!(!f.passes(&dir.path().join("a.txt"), false));
+    assert!(f.passes(&dir.path().join("src"), true));
+}
+
+#[test]
+fn glob_exclude_only_passes_everything_else() {
+    // Upstream's `.is_whitelist()` drops this case to zero files (spec 6.2);
+    // the filter must pass everything that is not excluded.
+    let dir = TempDir::new().unwrap();
+    let f = GlobFilter::new(dir.path(), &globs(&["!*.log"])).unwrap();
+    assert!(f.passes(&dir.path().join("a.rs"), false));
+    assert!(!f.passes(&dir.path().join("a.log"), false));
+}
+
+#[test]
+fn glob_exclude_prunes_a_directory() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "vendor/x.txt", "x");
+    write(dir.path(), "src/y.txt", "y");
+    let f = GlobFilter::new(dir.path(), &globs(&["!vendor/"])).unwrap();
+    assert!(!f.passes(&dir.path().join("vendor"), true));
+    let mut seen = Vec::new();
+    let walk = walker(dir.path(), 1)
+        .filter_entry(move |e| f.passes(e.path(), e.file_type().is_some_and(|t| t.is_dir())))
+        .build();
+    for entry in walk {
+        let entry = entry.unwrap();
+        if entry.file_type().is_some_and(|t| t.is_file()) {
+            seen.push(
+                entry
+                    .path()
+                    .strip_prefix(dir.path())
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+    }
+    assert_eq!(
+        seen,
+        vec![PathBuf::from("src").join("y.txt").to_string_lossy()]
+    );
+}
+
+#[test]
+fn glob_dot_env_does_not_reinclude_a_hidden_file() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), ".env", "SECRET=1");
+    write(dir.path(), ".hidden/inner.txt", "h");
+    write(dir.path(), "ok.txt", "ok");
+    let f = GlobFilter::new(dir.path(), &globs(&[".env"])).unwrap();
+    let mut seen = Vec::new();
+    let walk = walker(dir.path(), 1)
+        .filter_entry(move |e| f.passes(e.path(), e.file_type().is_some_and(|t| t.is_dir())))
+        .build();
+    for entry in walk {
+        let entry = entry.unwrap();
+        if entry.file_type().is_some_and(|t| t.is_file()) {
+            seen.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    assert!(seen.is_empty(), "the glob filter can only narrow: {seen:?}");
+}
+
+#[test]
+fn invalid_glob_is_bad_argument_naming_it() {
+    let dir = TempDir::new().unwrap();
+    let err = GlobFilter::new(dir.path(), &globs(&["[unclosed"])).unwrap_err();
+    assert_eq!(err.code, Code::BadArgument);
+    assert!(err.message.contains("[unclosed"), "{}", err.message);
+}
+
+#[cfg(unix)]
+#[test]
+fn walker_skips_hidden_gitignored_and_symlinked() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    mkdir(root, ".git");
+    write(root, ".gitignore", "ignored.txt\n");
+    write(root, "ignored.txt", "i");
+    write(root, ".hidden.txt", "h");
+    write(root, "real.txt", "r");
+    write(root, "target/real_in_dir.txt", "d");
+    std::os::unix::fs::symlink(root.join("real.txt"), root.join("link.txt")).unwrap();
+    std::os::unix::fs::symlink(root.join("target"), root.join("linkdir")).unwrap();
+    assert_eq!(walked(root), vec!["real.txt", "target/real_in_dir.txt"]);
+}
+
+#[test]
+fn gitignore_is_honoured_without_a_git_dir() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write(root, ".gitignore", "skip.txt\n");
+    write(root, "skip.txt", "s");
+    write(root, "keep.txt", "k");
+    assert_eq!(walked(root), vec!["keep.txt"]);
+}
+
+#[test]
+fn repo_under_a_catch_all_parent_gitignore_still_yields_files() {
+    let dir = TempDir::new().unwrap();
+    let h = dir.path().join("H");
+    write(&h, ".gitignore", "*\n");
+    mkdir(&h, "repo/.git");
+    write(&h, "repo/a.txt", "a");
+    assert_eq!(walked(&h.join("repo")), vec!["a.txt"]);
+}
+
+#[test]
+fn repo_whose_git_is_a_file_still_yields_files() {
+    let dir = TempDir::new().unwrap();
+    let h = dir.path().join("H");
+    write(&h, ".gitignore", "*\n");
+    write(&h, "repo/.git", "gitdir: ../x\n");
+    write(&h, "repo/a.txt", "a");
+    assert_eq!(walked(&h.join("repo")), vec!["a.txt"]);
+}
+
+#[test]
+fn jj_repo_under_a_catch_all_parent_gitignore_still_yields_files() {
+    let dir = TempDir::new().unwrap();
+    let h = dir.path().join("H");
+    write(&h, ".gitignore", "*\n");
+    mkdir(&h, "repo/.jj");
+    write(&h, "repo/a.txt", "a");
+    assert_eq!(walked(&h.join("repo")), vec!["a.txt"]);
+}
+
+#[test]
+fn subdirectory_of_a_repo_honours_the_repo_gitignore() {
+    let dir = TempDir::new().unwrap();
+    let r = dir.path().join("R");
+    mkdir(&r, ".git");
+    write(&r, ".gitignore", "skip.txt\n");
+    write(&r, "sub/skip.txt", "s");
+    write(&r, "sub/keep.txt", "k");
+    assert_eq!(walked(&r.join("sub")), vec!["keep.txt"]);
+}
+
+#[test]
+fn plain_parent_gitignore_is_honoured_without_any_git() {
+    let dir = TempDir::new().unwrap();
+    let p = dir.path().join("P");
+    write(&p, ".gitignore", "skip.txt\n");
+    write(&p, "sub/skip.txt", "s");
+    write(&p, "sub/keep.txt", "k");
+    assert_eq!(walked(&p.join("sub")), vec!["keep.txt"]);
+}
+
+#[test]
+fn non_git_root_over_excludes_inside_a_nested_repo_known_limitation() {
+    // KNOWN LIMITATION of decision 9: with no VCS marker at or above the walk
+    // root, `require_git(false)` makes the root's `.gitignore` apply to a
+    // nested repo too, so `N/.gitignore` (`keep.txt`) hides `keep.txt` there
+    // and the nested `.gitignore` (`skip.txt`) hides `skip.txt`: nothing is
+    // yielded. Over-excluding is the safe direction; this pins it.
+    let dir = TempDir::new().unwrap();
+    let n = dir.path().join("N");
+    write(&n, ".gitignore", "keep.txt\n");
+    mkdir(&n, "inner/.git");
+    write(&n, "inner/.gitignore", "skip.txt\n");
+    write(&n, "inner/skip.txt", "s");
+    write(&n, "inner/keep.txt", "k");
+    assert_eq!(walked(&n), Vec::<String>::new());
+}
+
+#[test]
+fn ensure_visible_accepts_a_normal_subdirectory() {
+    let dir = TempDir::new().unwrap();
+    mkdir(dir.path(), "src/deep");
+    ensure_visible(dir.path(), &dir.path().join("src")).unwrap();
+    ensure_visible(dir.path(), &dir.path().join("src/deep")).unwrap();
+}
+
+#[test]
+fn ensure_visible_refuses_a_hidden_directory() {
+    let dir = TempDir::new().unwrap();
+    mkdir(dir.path(), ".secret");
+    let err = ensure_visible(dir.path(), &dir.path().join(".secret")).unwrap_err();
+    assert_eq!(err.code, Code::BadArgument);
+    assert!(err.message.contains("hidden or ignored"), "{}", err.message);
+}
+
+#[test]
+fn ensure_visible_refuses_a_gitignored_directory() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), ".gitignore", "secrets/\n");
+    mkdir(dir.path(), "secrets");
+    let err = ensure_visible(dir.path(), &dir.path().join("secrets")).unwrap_err();
+    assert_eq!(err.code, Code::BadArgument);
+}
+
+#[test]
+fn ensure_visible_refuses_a_path_below_a_hidden_directory() {
+    let dir = TempDir::new().unwrap();
+    mkdir(dir.path(), ".secret/inner");
+    let err = ensure_visible(dir.path(), &dir.path().join(".secret/inner")).unwrap_err();
+    assert_eq!(err.code, Code::BadArgument);
+}
+
+#[test]
+fn ensure_visible_accepts_the_root() {
+    let dir = TempDir::new().unwrap();
+    ensure_visible(dir.path(), dir.path()).unwrap();
+}
