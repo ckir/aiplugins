@@ -83,7 +83,10 @@ macOS.
   names, does not end that scope, so a nested repository over-excludes with the parent's rules
   (pinned by tests). The repository's `info/exclude` is read for a `gitdir:` file too (a
   relative path is relative to the repository root; no `commondir` means the git directory
-  itself). A `!` line of a child
+  itself). Known limitation: at the repository root the user's global gitignore outranks
+  `info/exclude` (git ranks it lower), so a global `!` line can bring back a file `info/exclude`
+  ignores, and a global rule can ignore a file a `!` line of `info/exclude` re-includes; both
+  need the user's own global file to contradict the repository's. A `!` line of a child
   `.gitignore` undoes a parent's rule as in git when both files are inside the walk or both
   are above it; when the parent's rule is above the walk root and the child is at or below it
   (`dir` below the repository root), the parent's rule stays, so `dir` can omit a file that
@@ -97,7 +100,7 @@ macOS.
   entirely filtered out by vanished files while more matches exist. The threshold cannot
   cause it: scores are sorted, so once a candidate is at or below the threshold every later
   one is too.
-- A FIFO named `.gitignore` or `.git` planted in the tree blocks the `ignore`
+- A FIFO named `.gitignore` planted in the tree (a FIFO `.git` or `commondir` is skipped) blocks the `ignore`
   crate's open of it, outside the safe-open and the deadline check, while the exclusive cache
   lock is held; every other call on that cache then returns `busy`. PR 2 must bound it with
   a timeout.

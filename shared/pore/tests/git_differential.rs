@@ -178,6 +178,12 @@ fn the_walker_never_yields_a_file_git_ignores() {
         eprintln!("git is not installed: differential test skipped");
         return;
     }
+    // The walker reads the host user's global gitignore; git runs with none (see
+    // `git`). Point the walker at an empty home too, so the comparison does not
+    // depend on the host (capstone r8, CA-2). Safe: nothing else runs in this process.
+    let home = tempfile::tempdir().unwrap();
+    std::env::set_var("HOME", home.path());
+    std::env::set_var("XDG_CONFIG_HOME", home.path().join("xdg"));
     let layouts: usize = std::env::var("PORE_DIFF_LAYOUTS")
         .ok()
         .and_then(|v| v.parse().ok())

@@ -68,7 +68,10 @@ All notable changes to the `pore` engine crate are documented here.
   the walk root, `.gitignore` over `info/exclude`).
   A differential test compares the walker with `git ls-files --others --exclude-standard` on
   generated layouts (2000 checked: no file git ignores is yielded; equal sets at the repository
-  root).
+  root, with no global gitignore). Round 8: `info/exclude` is anchored at the root as the walker
+  spells it (a symlinked root lost its anchored rules), a FIFO `.git` or `commondir` no longer
+  blocks the walk, a test covers the global gitignore; known limitation: the global gitignore
+  outranks `info/exclude` at the repository root.
 
 ### Changed
 

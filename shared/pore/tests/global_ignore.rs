@@ -1,0 +1,70 @@
+// Copyright 2026 Costas Kirgoussios
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+//
+// Source-available software. It is NOT open source.
+// Licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE) together
+// with the additional terms in LICENSE-ADDENDUM (evaluation grant,
+// anti-circumvention). See both files at the repository root.
+
+//! The user's global gitignore is applied (capstone r8, MG-1). One test in its own
+//! binary: it points `HOME` and `XDG_CONFIG_HOME` at a temporary directory, which is
+//! only safe before any other thread runs.
+
+#![cfg(unix)]
+
+use std::fs;
+use std::path::Path;
+
+use pore::visibility::walker;
+
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn walked(root: &Path) -> Vec<String> {
+    let mut out: Vec<String> = walker(root, 1)
+        .build()
+        .flatten()
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .map(|e| {
+            e.path()
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn the_global_gitignore_applies_and_a_repository_gitignore_outranks_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let home = base.join("home");
+    write(&home.join("xdg/git/ignore"), "*.log\n");
+    std::env::set_var("HOME", &home);
+    std::env::set_var("XDG_CONFIG_HOME", home.join("xdg"));
+    std::env::remove_var("GIT_CONFIG_GLOBAL");
+
+    let repo = base.join("repo");
+    fs::create_dir_all(repo.join(".git/info")).unwrap();
+    write(&repo.join("a.txt"), "a");
+    write(&repo.join("b.log"), "b");
+    write(&repo.join("sub/c.log"), "c");
+    assert_eq!(walked(&repo), vec!["a.txt"]);
+
+    // A repository `.gitignore` outranks the global file, as in git.
+    write(&repo.join(".gitignore"), "!b.log\n");
+    assert_eq!(walked(&repo), vec!["a.txt", "b.log"]);
+
+    // Known limitation (README): the global file outranks `info/exclude` here, the
+    // inverse of git, so a global `!` line can bring back a file `info/exclude` ignores.
+    write(&home.join("xdg/git/ignore"), "!secret.txt\n");
+    write(&repo.join(".gitignore"), "");
+    write(&repo.join(".git/info/exclude"), "secret.txt\n");
+    write(&repo.join("secret.txt"), "s");
+    assert!(walked(&repo).contains(&"secret.txt".to_string()));
+}

@@ -199,18 +199,25 @@ fn git_exclude_file(repo_root: &Path) -> Option<PathBuf> {
     let common = if meta.is_dir() {
         dot_git
     } else {
-        let text = std::fs::read_to_string(&dot_git).ok()?;
+        let text = read_regular(&dot_git)?;
         let gitdir = text.lines().next()?.strip_prefix("gitdir: ")?;
         let gitdir = repo_root.join(gitdir);
         // A linked worktree keeps `info/exclude` in its common directory; a
         // submodule or `--separate-git-dir` repository, which has no `commondir`,
         // keeps it in the git directory itself.
-        match std::fs::read_to_string(gitdir.join("commondir")) {
-            Ok(text) => gitdir.join(text.lines().next()?),
-            Err(_) => gitdir,
+        match read_regular(&gitdir.join("commondir")) {
+            Some(text) => gitdir.join(text.lines().next()?),
+            None => gitdir,
         }
     };
     Some(common.join("info").join("exclude"))
+}
+
+/// The text of a regular file, `None` for anything else: a FIFO planted as `.git` or
+/// `commondir` would block a plain read forever (capstone r8, CA-1).
+fn read_regular(path: &Path) -> Option<String> {
+    path.metadata().ok()?.is_file().then_some(())?;
+    std::fs::read_to_string(path).ok()
 }
 
 /// Whether `entry` is a hidden entry below the walk root (a name that starts
@@ -281,7 +288,9 @@ pub fn narrowed_walker(
     // crate reads the one of every `.git` below the root, resolves a relative
     // `gitdir:` against the process directory and misses a submodule's file. At the
     // repository root the file goes to the crate as an explicit ignore file, which
-    // ranks below every `.gitignore` as git does; below the root the ancestors'
+    // ranks below every `.gitignore` as git does, but also below the global
+    // gitignore, which git ranks lower (a global `!` line can then bring back a file
+    // `info/exclude` ignores: known limitation, README); below the root the ancestors'
     // `.gitignore` files and the file are applied by `AncestorIgnores`, in git's
     // order, and ANDed with the crate's walk of the subtree.
     let at_root = matches!((&canonical, repo_root), (Some(root), Some(repo)) if root == repo);
@@ -320,8 +329,11 @@ pub fn narrowed_walker(
         if let Some(file) =
             git_exclude_file(repo).filter(|f| f.metadata().is_ok_and(|m| m.is_file()))
         {
-            // Explicit ignore files are anchored at the walker's current directory.
-            builder.current_dir(repo);
+            // Explicit ignore files are anchored at the walker's current directory,
+            // which must be the root as the walker spells it: a symlinked or relative
+            // root is not the canonical one, and the paths it yields would not strip
+            // (capstone r8, BS-2).
+            builder.current_dir(walk_root);
             let _ = builder.add_ignore(file);
         }
     }

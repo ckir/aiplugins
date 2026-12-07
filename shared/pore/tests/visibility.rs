@@ -591,3 +591,43 @@ fn ancestor_directory_rules_prune_below_the_walk_root_and_gitignore_outranks_exc
     write(&repo, "src/both.txt", "b");
     assert_eq!(walked(&repo.join("src")), vec!["both.txt", "ok.txt"]);
 }
+
+/// Capstone r8, BS-2: an anchored `info/exclude` rule applies through a symlinked root.
+#[cfg(unix)]
+#[test]
+fn info_exclude_applies_through_a_symlinked_root() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let repo = base.join("repo");
+    mkdir(&repo, ".git/info");
+    write(&repo, ".git/info/exclude", "/secret.txt\nsub/local.txt\n");
+    write(&repo, "secret.txt", "s");
+    write(&repo, "sub/local.txt", "l");
+    write(&repo, "ok.txt", "o");
+    std::os::unix::fs::symlink(&repo, base.join("link")).unwrap();
+    assert_eq!(walked(&base.join("link")), vec!["ok.txt"]);
+}
+
+/// Capstone r8, CA-1: a FIFO planted as `commondir` must not block the walk.
+#[cfg(unix)]
+#[test]
+fn a_fifo_commondir_does_not_block_the_walk() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().canonicalize().unwrap().join("repo");
+    write(&repo, ".git", "gitdir: gd\n");
+    mkdir(&repo, "gd");
+    let fifo = repo.join("gd/commondir");
+    let status = std::process::Command::new("mkfifo").arg(&fifo).status();
+    if !status.is_ok_and(|s| s.success()) {
+        return; // no mkfifo on this host
+    }
+    write(&repo, "ok.txt", "o");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(walked(&repo));
+    });
+    let got = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the walk blocked on a FIFO commondir");
+    assert!(got.contains(&"ok.txt".to_string()), "{got:?}");
+}
