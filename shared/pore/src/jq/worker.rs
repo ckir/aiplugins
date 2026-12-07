@@ -126,13 +126,40 @@ fn disable_core_dumps() -> std::io::Result<()> {
     Ok(())
 }
 
+/// The most bytes of an error message that go on a status line.
+///
+/// The parent cannot tell a long output line from a long status line: a line
+/// over its cap before any status is read as a cut-short stream. jaq embeds the
+/// offending value in its error messages, so a message can be as long as the
+/// input. Every error message is therefore cut to this size; with JSON
+/// escaping (at most six bytes per byte) a status line stays under 16 KiB,
+/// far below the 64 KiB default line cap.
+const MAX_STATUS_MESSAGE: usize = 2048;
+
+/// `message` cut to at most `max` bytes at a char boundary, with `...`
+/// appended when something was cut.
+fn truncate_message(message: &str, max: usize) -> String {
+    if message.len() <= max {
+        return message.to_string();
+    }
+    let mut end = max;
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &message[..end])
+}
+
+fn error_line(kind: ErrorKind, message: &str) -> String {
+    let line = protocol::encode_error(kind, &truncate_message(message, MAX_STATUS_MESSAGE));
+    debug_assert!(line.len() <= 16 * 1024, "a status line must stay short");
+    line
+}
+
 fn status_for(error: &JqError) -> String {
     match error {
-        JqError::Compile(m) => protocol::encode_error(ErrorKind::Compile, m),
-        JqError::Runtime(m) => protocol::encode_error(ErrorKind::Runtime, m),
-        JqError::Halt(code) => {
-            protocol::encode_error(ErrorKind::Halt, &format!("halt({code}) was called"))
-        }
+        JqError::Compile(m) => error_line(ErrorKind::Compile, m),
+        JqError::Runtime(m) => error_line(ErrorKind::Runtime, m),
+        JqError::Halt(code) => error_line(ErrorKind::Halt, &format!("halt({code}) was called")),
     }
 }
 
@@ -152,4 +179,41 @@ fn set_memory_limit(memory_bytes: u64) -> std::io::Result<()> {
 #[cfg(not(target_os = "linux"))]
 fn set_memory_limit(_memory_bytes: u64) -> std::io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_messages_are_unchanged() {
+        assert_eq!(truncate_message("abc", 3), "abc");
+        assert_eq!(truncate_message("", 3), "");
+    }
+
+    #[test]
+    fn long_messages_are_cut_with_an_ellipsis() {
+        assert_eq!(truncate_message("abcdef", 3), "abc...");
+    }
+
+    #[test]
+    fn a_cut_inside_a_multibyte_char_backs_up_to_the_boundary() {
+        // Each char is 3 bytes, so a cut at byte 7 falls inside the third char.
+        let message = "€".repeat(1000);
+        for max in [7, 8, 9, 2048] {
+            let cut = truncate_message(&message, max);
+            let body = cut.strip_suffix("...").expect("cut message ends with ...");
+            assert!(body.len() <= max, "{max}: {} bytes", body.len());
+            assert!(body.len() + 3 > max, "{max}: backed up too far");
+            assert!(body.chars().all(|c| c == '€'), "{max}: not whole chars");
+        }
+    }
+
+    #[test]
+    fn every_error_status_line_is_short() {
+        let long = "é\"\u{1}".repeat(100_000);
+        for e in [JqError::Compile(long.clone()), JqError::Runtime(long)] {
+            assert!(status_for(&e).len() <= 16 * 1024);
+        }
+    }
 }

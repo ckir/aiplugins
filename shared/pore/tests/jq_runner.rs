@@ -338,3 +338,35 @@ fn worker_disables_core_dumps() {
         "core current=Some(0) maximum=Some(0)"
     );
 }
+
+#[test]
+fn long_error_message_is_bad_argument_not_truncated() {
+    // jaq puts the offending value into its error message: a 100 000 char
+    // string gives a message longer than the line cap. That must stay an
+    // error, never a truncated success.
+    let input = json!({"a": "x".repeat(100_000)});
+    let err = run_jq(&worker(), ".a | keys", &input, &limits()).unwrap_err();
+    assert_eq!(err.code, Code::BadArgument, "{err}");
+    assert!(
+        err.message.len() <= 2_200,
+        "the error message must be capped, it has {} bytes",
+        err.message.len()
+    );
+}
+
+#[test]
+fn long_error_after_outputs_is_still_bad_argument() {
+    let input = json!({"a": "x".repeat(100_000)});
+    let err = run_jq(&worker(), "1, (.a | keys)", &input, &limits()).unwrap_err();
+    assert_eq!(err.code, Code::BadArgument, "{err}");
+}
+
+#[test]
+fn huge_timeout_does_not_panic() {
+    let l = JqLimits {
+        timeout: Duration::MAX,
+        ..limits()
+    };
+    let out = run_jq(&worker(), "1", &json!(null), &l).unwrap();
+    assert_eq!(out.outputs, vec![json!(1)]);
+}

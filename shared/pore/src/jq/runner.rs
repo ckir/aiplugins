@@ -79,6 +79,8 @@ pub struct JqOutcome {
 ///
 /// - A filter over `max_filter_bytes` or a serialized input over
 ///   `max_input_bytes` is `TooLarge`, before any process starts.
+/// - The byte cap counts wire bytes: each output costs its JSON plus 7 bytes
+///   (`{"o":` and `}`, plus the newline).
 /// - More than `max_items` outputs, more than `max_bytes` of output lines or a
 ///   line over `max_line_bytes` kill the child at once and return the outputs
 ///   so far with `truncated`. `truncated` is set only when something was cut:
@@ -89,6 +91,11 @@ pub struct JqOutcome {
 /// - A compile or runtime error, or `halt`, is `BadArgument` with the message.
 /// - A stream that ends without a status line, which the parent did not stop
 ///   (abort, out of memory, a signal), or a malformed line is `JqFailed`.
+///
+/// Nesting deeper than about 126 levels in the input or in an output ends as
+/// `JqFailed`: `serde_json` stops at 128 levels of recursion and the wire wraps
+/// the value one level deeper (measured: a 127-deep input makes the worker
+/// exit with status 5, a 127-deep output gives "recursion limit exceeded").
 ///
 /// The child is always reaped and both helper threads are joined before this
 /// returns.
@@ -110,7 +117,13 @@ pub fn run_jq_with_child(
     input: &serde_json::Value,
     limits: &JqLimits,
 ) -> (Result<JqOutcome>, Option<u32>) {
-    let deadline = Instant::now() + limits.timeout;
+    // A timeout too large for `Instant` (`Duration::MAX`) means "no timeout in
+    // practice": clamp instead of panicking.
+    let now = Instant::now();
+    let deadline = now
+        .checked_add(limits.timeout)
+        .or_else(|| now.checked_add(Duration::from_secs(100 * 365 * 24 * 3600)))
+        .unwrap_or(now);
 
     if filter.len() > limits.max_filter_bytes {
         return (
@@ -201,6 +214,7 @@ impl End {
 }
 
 /// What the reader thread sends.
+#[derive(Debug, PartialEq)]
 enum Msg {
     Line(Vec<u8>),
     TooLong,
@@ -416,5 +430,54 @@ fn collect(
                 Ok(Line::Error { kind, message }) => status = Some(End::Error { kind, message }),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Everything `read_lines` sends for `bytes`.
+    fn lines(bytes: &[u8], max_line: usize) -> Vec<Msg> {
+        let (tx, rx) = mpsc::sync_channel(64);
+        read_lines(std::io::Cursor::new(bytes.to_vec()), max_line, tx);
+        rx.try_iter().collect()
+    }
+
+    #[test]
+    fn a_line_of_exactly_the_cap_is_delivered() {
+        assert_eq!(
+            lines(b"0123456789\n", 10),
+            vec![Msg::Line(b"0123456789".to_vec()), Msg::Eof]
+        );
+    }
+
+    #[test]
+    fn a_line_one_over_the_cap_is_too_long() {
+        assert_eq!(lines(b"01234567890\nnext\n", 10), vec![Msg::TooLong]);
+    }
+
+    #[test]
+    fn a_long_partial_line_without_newline_is_too_long() {
+        assert_eq!(lines(b"01234567890", 10), vec![Msg::TooLong]);
+    }
+
+    #[test]
+    fn a_final_line_without_newline_is_discarded() {
+        assert_eq!(
+            lines(b"ab\ncd", 10),
+            vec![Msg::Line(b"ab".to_vec()), Msg::Eof]
+        );
+    }
+
+    #[test]
+    fn a_line_spanning_several_buffer_fills_is_delivered_whole() {
+        // The reader's buffer is 8 KiB: this line needs three fills.
+        let mut input = vec![b'x'; 20_000];
+        input.push(b'\n');
+        assert_eq!(
+            lines(&input, 65_536),
+            vec![Msg::Line(vec![b'x'; 20_000]), Msg::Eof]
+        );
     }
 }
