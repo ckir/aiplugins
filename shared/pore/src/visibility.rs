@@ -130,10 +130,12 @@ struct AncestorIgnores {
 impl AncestorIgnores {
     fn load(canonical_root: &Path, repo_root: &Path) -> AncestorIgnores {
         let mut matchers = Vec::new();
-        for dir in canonical_root.ancestors().skip(1) {
-            matchers.push(load_ignore_file(dir, &dir.join(".gitignore")));
-            if dir == repo_root {
-                break;
+        if canonical_root != repo_root {
+            for dir in canonical_root.ancestors().skip(1) {
+                matchers.push(load_ignore_file(dir, &dir.join(".gitignore")));
+                if dir == repo_root {
+                    break;
+                }
             }
         }
         let mut this = AncestorIgnores {
@@ -188,8 +190,9 @@ fn load_ignore_file(dir: &Path, file: &Path) -> Gitignore {
 
 /// The `info/exclude` file of the repository at `repo_root`, resolved as
 /// `ignore-0.4.34 src/dir.rs:1092-1136` does, except that a relative `gitdir:`
-/// is taken relative to `repo_root`. A `.git` file without a readable `commondir`
-/// (a submodule) has none there either.
+/// is taken relative to `repo_root` and a `.git` file without a `commondir` (a
+/// submodule, `--separate-git-dir`) names the git directory itself, where git keeps
+/// the file (capstone r7, BS-2 and BS-3).
 fn git_exclude_file(repo_root: &Path) -> Option<PathBuf> {
     let dot_git = repo_root.join(".git");
     let meta = dot_git.metadata().ok()?;
@@ -199,8 +202,13 @@ fn git_exclude_file(repo_root: &Path) -> Option<PathBuf> {
         let text = std::fs::read_to_string(&dot_git).ok()?;
         let gitdir = text.lines().next()?.strip_prefix("gitdir: ")?;
         let gitdir = repo_root.join(gitdir);
-        let commondir = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
-        gitdir.join(commondir.lines().next()?)
+        // A linked worktree keeps `info/exclude` in its common directory; a
+        // submodule or `--separate-git-dir` repository, which has no `commondir`,
+        // keeps it in the git directory itself.
+        match std::fs::read_to_string(gitdir.join("commondir")) {
+            Ok(text) => gitdir.join(text.lines().next()?),
+            Err(_) => gitdir,
+        }
     };
     Some(common.join("info").join("exclude"))
 }
@@ -245,21 +253,39 @@ fn has_hidden_attribute(_entry: &ignore::DirEntry) -> bool {
 /// narrows further (the glob filter) uses [`narrowed_walker`], never `filter_entry`
 /// on this builder, which would replace the refusal.
 pub fn walker(walk_root: &Path, threads: usize) -> WalkBuilder {
-    narrowed_walker(walk_root, threads, |_| true)
+    narrowed_walker(walk_root, walk_root, threads, |_| true)
 }
 
-/// [`walker`] whose entries must also pass `keep`, which can only narrow the set.
+/// [`walker`] for a walk rooted at `walk_root` inside the selected root
+/// `scope_root`, whose entries must also pass `keep`, which can only narrow the
+/// set. The repository whose rules apply is found from `scope_root`, never from
+/// `walk_root`: a `.git` or `.jj` that a tree plants at the directory a caller
+/// selected would otherwise become the repository root and drop the real
+/// repository's rules (capstone r7, CA-1).
 pub fn narrowed_walker(
+    scope_root: &Path,
     walk_root: &Path,
     threads: usize,
     keep: impl Fn(&ignore::DirEntry) -> bool + Send + Sync + 'static,
 ) -> WalkBuilder {
     let canonical = std::fs::canonicalize(walk_root).ok();
-    let repo_root = canonical.as_deref().and_then(nearest_vcs_root);
-    // Only a walk rooted below the repository root needs the ancestors loaded by
-    // hand; at the root, the crate reads `.gitignore` and `info/exclude` itself.
+    let scope = std::fs::canonicalize(scope_root).ok();
+    // The scope is the repository of `scope_root` when the walk is inside it, and
+    // the walk root's own otherwise.
+    let repo_root = match (&canonical, &scope) {
+        (Some(walk), Some(scope)) if walk.starts_with(scope) => nearest_vcs_root(scope),
+        (Some(walk), _) => nearest_vcs_root(walk),
+        _ => None,
+    };
+    // The repository's `info/exclude` and the `.gitignore` files above the walk root
+    // are loaded here for every walk in a repository. The crate's own read of
+    // `info/exclude` stays on: it only ADDS ignores (a nested repository's private
+    // rules), because this struct is ANDed with it and a `!` line of a planted
+    // `sub/.git/info/exclude` cannot undo the repository's own; the crate resolves a
+    // relative `gitdir:` against the process directory and misses a submodule's
+    // file, which this struct covers.
     let ancestors = match (&canonical, repo_root) {
-        (Some(root), Some(repo)) if root != repo => Some(AncestorIgnores::load(root, repo)),
+        (Some(root), Some(repo)) => Some(AncestorIgnores::load(root, repo)),
         _ => None,
     };
     let walk_root_owned = walk_root.to_path_buf();
@@ -302,7 +328,7 @@ pub fn ensure_visible(selected_root: &Path, target: &Path) -> Result<()> {
         return Ok(());
     }
     let chain_target = target.to_path_buf();
-    let walk = narrowed_walker(selected_root, 1, move |entry| {
+    let walk = narrowed_walker(selected_root, selected_root, 1, move |entry| {
         chain_target.starts_with(entry.path())
     })
     .build();

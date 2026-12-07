@@ -1422,3 +1422,29 @@ fn a_root_that_is_a_file_is_named_in_the_error() {
         e.message
     );
 }
+
+/// Capstone r7, CA-1, end to end: an empty `.jj` planted at the `dir` a call names
+/// must not drop the repository's ignore rules (the walk must be scoped by the
+/// selected root, not by `dir`).
+#[test]
+fn a_marker_planted_at_dir_does_not_drop_the_repository_rules() {
+    let fx = fx(&[
+        (".gitignore", "secret.txt\n"),
+        ("nested/.jj", ""),
+        ("nested/sub/secret.txt", "needle secret"),
+        ("nested/sub/ok.txt", "needle ok"),
+    ]);
+    fs::create_dir_all(fx.root.join(".git")).unwrap();
+    for dir in ["nested", "nested/sub"] {
+        let r = search(&fx.env, &req_dir("needle", dir)).unwrap();
+        let paths = hit_paths(&r);
+        assert!(
+            paths.iter().all(|p| !p.ends_with("secret.txt")),
+            "{dir}: {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p.ends_with("ok.txt")),
+            "{dir}: {paths:?}"
+        );
+    }
+}

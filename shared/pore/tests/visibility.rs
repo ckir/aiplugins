@@ -72,7 +72,7 @@ fn glob_exclude_prunes_a_directory() {
     let f = GlobFilter::new(dir.path(), &globs(&["!vendor/"])).unwrap();
     assert!(!f.passes(&dir.path().join("vendor"), true));
     let mut seen = Vec::new();
-    let walk = narrowed_walker(dir.path(), 1, move |e| {
+    let walk = narrowed_walker(dir.path(), dir.path(), 1, move |e| {
         f.passes(e.path(), e.file_type().is_some_and(|t| t.is_dir()))
     })
     .build();
@@ -103,7 +103,7 @@ fn glob_dot_env_does_not_reinclude_a_hidden_file() {
     write(dir.path(), "ok.txt", "ok");
     let f = GlobFilter::new(dir.path(), &globs(&[".env"])).unwrap();
     let mut seen = Vec::new();
-    let walk = narrowed_walker(dir.path(), 1, move |e| {
+    let walk = narrowed_walker(dir.path(), dir.path(), 1, move |e| {
         f.passes(e.path(), e.file_type().is_some_and(|t| t.is_dir()))
     })
     .build();
@@ -487,4 +487,107 @@ fn a_relative_gitdir_supplies_info_exclude_below_the_root() {
     write(&repo, "src/keep.txt", "x");
     write(&repo, "src/ex.txt", "x");
     assert_eq!(walked(&repo.join("src")), vec!["keep.txt"]);
+}
+
+/// Relative paths of every file a walk rooted at `walk` yields, with the repository
+/// found from `scope` (the selected root).
+fn walked_in(scope: &Path, walk: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for entry in narrowed_walker(scope, walk, 1, |_| true).build() {
+        let entry = entry.unwrap();
+        if entry.file_type().is_some_and(|t| t.is_file()) {
+            let rel = entry.path().strip_prefix(walk).unwrap();
+            out.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Capstone r7, CA-1: an empty `.jj` planted at the selected `dir` must not become
+/// the repository root and drop the real repository's rules.
+#[test]
+fn a_marker_planted_at_the_selected_dir_does_not_drop_the_repository_rules() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().canonicalize().unwrap();
+    mkdir(&repo, ".git/info");
+    write(&repo, ".git/info/exclude", "local.txt\n");
+    write(&repo, ".gitignore", "secret.txt\n");
+    write(&repo, "nested/.jj", "");
+    write(&repo, "nested/sub/secret.txt", "s");
+    write(&repo, "nested/sub/local.txt", "l");
+    write(&repo, "nested/sub/ok.txt", "o");
+    for dir in ["nested", "nested/sub"] {
+        let walk = repo.join(dir);
+        let want = if dir == "nested" {
+            vec!["sub/ok.txt"]
+        } else {
+            vec!["ok.txt"]
+        };
+        assert_eq!(walked_in(&repo, &walk), want, "{dir}");
+    }
+}
+
+/// Capstone r7, BS-1: a planted `sub/.git/info/exclude` with a `!` line must not
+/// undo the repository's own `info/exclude`.
+#[test]
+fn a_nested_info_exclude_does_not_undo_the_repositorys() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().canonicalize().unwrap();
+    mkdir(&repo, ".git/info");
+    write(&repo, ".git/info/exclude", "secret.txt\n");
+    mkdir(&repo, "sub/.git/info");
+    write(&repo, "sub/.git/info/exclude", "!secret.txt\n");
+    write(&repo, "sub/secret.txt", "s");
+    write(&repo, "sub/keep.txt", "k");
+    assert_eq!(walked(&repo), vec!["sub/keep.txt"]);
+}
+
+/// Capstone r7, BS-2: a relative `gitdir:` is relative to the repository root, also
+/// when the walk root is the repository root.
+#[test]
+fn a_relative_gitdir_supplies_info_exclude_at_the_repository_root() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let repo = base.join("wt");
+    write(&repo, ".git", "gitdir: ../real.git\n");
+    mkdir(&base, "real.git/info");
+    write(&base, "real.git/commondir", ".\n");
+    write(&base, "real.git/info/exclude", "ex.txt\n");
+    write(&repo, "ex.txt", "x");
+    write(&repo, "keep.txt", "k");
+    assert_eq!(walked(&repo), vec!["keep.txt"]);
+}
+
+/// Capstone r7, BS-3: a `.git` file without `commondir` (a submodule, a
+/// `--separate-git-dir` repository) keeps `info/exclude` in the git directory.
+#[test]
+fn a_git_file_without_commondir_supplies_info_exclude() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let repo = base.join("repo");
+    write(&repo, ".git", "gitdir: ../sep.git\n");
+    mkdir(&base, "sep.git/info");
+    write(&base, "sep.git/info/exclude", "ex.txt\n");
+    write(&repo, "ex.txt", "x");
+    write(&repo, "src/ex.txt", "x");
+    write(&repo, "src/keep.txt", "k");
+    assert_eq!(walked(&repo), vec!["src/keep.txt"]);
+    assert_eq!(walked(&repo.join("src")), vec!["keep.txt"]);
+}
+
+/// Capstone r7, MG-1: a directory-only rule of an ancestor must prune a directory
+/// BELOW the walk root, and `.gitignore` outranks `info/exclude`.
+#[test]
+fn ancestor_directory_rules_prune_below_the_walk_root_and_gitignore_outranks_exclude() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().canonicalize().unwrap();
+    mkdir(&repo, ".git/info");
+    write(&repo, ".git/info/exclude", "ex.txt\nboth.txt\n");
+    write(&repo, ".gitignore", "secrets/\n!both.txt\n");
+    write(&repo, "src/ok.txt", "o");
+    write(&repo, "src/secrets/key.txt", "k");
+    write(&repo, "src/ex.txt", "x");
+    write(&repo, "src/both.txt", "b");
+    assert_eq!(walked(&repo.join("src")), vec!["both.txt", "ok.txt"]);
 }

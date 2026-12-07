@@ -58,6 +58,11 @@ All notable changes to the `pore` engine crate are documented here.
   a test of the incremental mtime rule now asserts the update reports; a `.git` or `.jj`
   entry below the walk root, even an empty file, no longer ends the scope of the parent
   `.gitignore` and `info/exclude` rules (a gitignored file under it was indexed).
+- Fixes found in the AGY-CAPSTONE (round 7): the repository whose git rules apply is found from
+  the selected root, so an empty `.jj` or `.git` planted at the `dir` a call names no longer
+  drops them; `info/exclude` is read through a relative `gitdir:` and for a `.git` file with
+  no `commondir` (submodule, `--separate-git-dir`); more walker tests (directory rules below
+  the walk root, `.gitignore` over `info/exclude`).
 - Fixes found in the AGY-CAPSTONE (round 6): a directory that a rule above the walk root
   ignores makes everything below it ignored, and a deeper `!` line no longer re-includes a
   file inside it (the walk was rooted below the repository root).
