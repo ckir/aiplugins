@@ -6,11 +6,14 @@
 // with the additional terms in LICENSE-ADDENDUM (evaluation grant,
 // anti-circumvention). See both files at the repository root.
 
-//! Engine limits and their provisional defaults.
+//! Engine limits and their defaults: measured on Linux 2026-12-07, see spec
+//! section 14.
 
 use std::time::Duration;
 
-/// Limits on one search; provisional values until measured.
+/// Limits on one search. Measured on Linux 2026-12-07, see spec section 14
+/// (the file, size, deadline and cache limits against the index measurement);
+/// Windows and macOS are not measured.
 #[derive(Debug, Clone)]
 pub struct Limits {
     pub max_files: usize,

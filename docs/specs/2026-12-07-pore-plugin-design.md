@@ -201,3 +201,140 @@ Round 7 (ordered by the owner past the cap; the same agy conversation, with an O
 Round 8, all `FOLDED` (6 findings and 2 below the floor, none blocking; the mechanisms held, the text did not): the marker guard in the cache bullet still listing `purge` against the purge-on-open rule (6.3); lock files opened by Rust's default share mode being deletable while open, so the Windows rule needed an explicit share mode, and a stale temporary or trash sweep that could not remove its own lock file (6.3); the error texts that section 9 tested but sections 6.3 never required (6.3); the round 5 test that expected a changed language or glob to purge when the key is a hash of them (9); the lock test with no Windows qualifier and the collection leftover rule with no test, and what `bytes` counts (9); sections 3 and 12 and the pending-round sentence of section 13 (3, 12, 13); the below-floor `(default default)` omission in the table row was left, since section 5 states the default once for all rows.
 
 Owner waiver: after round 8 the owner chose to end the panel and review the spec, so no round 9 was run and the panel verdict stays `FINDINGS` (not `CLEAN`); no GREEN marker was written. Only the owner may waive a round, and this is that waiver. The mechanisms of sections 6 and 7 were confirmed against source in round 8; what the last rounds still found was wording and test-list gaps. Everything after this point is meant to be caught by the PR 1a plan review and, on the committed code, by the capstone and test audit.
+
+## 14. Measurements recorded in PR 1a
+
+Recorded 2026-12-07 on branch `feat/pore-engine` (measurement code: `shared/pore/tests/measure.rs` at d2d6cec, run on demand with `--run-ignored all`). Sections 1 to 13 are left as written; where a measurement or a decision made during PR 1a contradicts them, section 14.6 lists the sentence and what is true now. The owner has not approved an edit of those sentences. A figure that this section does not give was not measured.
+
+### 14.1 How and when it was measured
+
+- Machine: 8 logical CPUs, Linux 7.0.0-44, release build, `cargo nextest run -p pore --release --test measure --run-ignored all --no-capture -j 1`.
+- Run by the controller alone: no subagent was active during a run. A stale-process check before the runs found and killed two orphaned CPU-bound `probe` processes left by an earlier subagent (they had run 1 h 27 min at about 95% CPU each).
+- Idleness probe: the busy percentage from `/proc/stat` over 3 to 5 s. It read 19 to 23% in the idle-state check and 8 to 23% right before each run. Control for the probe: with one `yes > /dev/null` running it read 58%, against 41 to 45% without it (one core of eight is 12.5 points), so the probe does see a busy process.
+- Background load was uncontrolled: a browser, another long-lived `rtk` process at about 40% of a core, other users' sessions; the load average was 4 during the runs. The machine was not idle, and the figures include that load.
+- Two runs per tree. The first run on each tree absorbs the cold file cache; the second is the warm figure, quoted with the range of both. A figure from one run is not given.
+
+### 14.2 Item 2: index time and memory, and the final limits
+
+Generated tree, 10 000 files of 4 KiB (about 40 MB), deterministic text; and this repository (830 files after the visibility rules, 829 indexed, 1 skipped), via `PORE_MEASURE_TREE`.
+
+| Measure | Generated tree, warm (range) | This repository, two runs |
+|---|---|---|
+| Index time | 2.7 s (2.7 to 2.8 s; runs 2.825 and 2.705 s) | 0.371 and 0.403 s |
+| Peak RSS | 187 132 KiB (187 092 to 187 132 KiB; about 183 MiB) | 60 416 KiB (59 576 to 60 416 KiB) |
+| Cache size | 43 894 390 bytes (43 894 390 to 43 940 142; about 1.1 times the source) | 6 119 469 bytes (6 119 469 to 6 146 036) |
+| Update with no changes (indexed 0, no commit, no metadata write) | 0.230 and 0.248 s | 0.036 and 0.043 s |
+| Plain search (1000 hits on the generated tree) | 0.033 and 0.039 s | 0.002 and 0.003 s |
+
+On the generated tree 10 000 files were indexed and none skipped.
+
+Extrapolation for the default file cap (50 000 files of 4 KiB): about 14 s of indexing and a cache of about 220 MB, inside the 30 s deadline and the 512 MiB cache budget with a margin of about 2 and 2.3 times on this machine. This is an extrapolation, not a measurement.
+
+Final limits (`Limits::default()` and `JqLimits::default()` in `shared/pore/src/limits.rs`). Decision: the Task 1 values stay; only their doc comments changed from "provisional" to "measured on Linux, see spec section 14".
+
+| Limit | Value | Basis |
+|---|---|---|
+| `max_files` | 50 000 | measured above: extrapolated 14 s and 220 MB at the cap |
+| `max_file_bytes` | 1 048 576 | kept; not measured near the cap |
+| `deadline` | 30 s | measured above: extrapolated 14 s of indexing at `max_files` |
+| `cache_budget_bytes` | 536 870 912 | measured above: extrapolated 220 MB at `max_files` |
+| `writer_bytes` | 50 000 000 | kept (spec 2: upstream's 50 MB writer) |
+| `max_lines_per_hit` | 20 | Task 1 value, not re-measured |
+| `default_limit` | 20 | spec 5 |
+| `max_limit` | 100 | spec 5; test `default_limit_keeps_default_below_max` in `limits.rs` |
+| `max_output_bytes` | 200 000 | Task 1 value, not re-measured |
+| `walk_threads` | 0 | Task 1 value, not re-measured |
+| jq `max_items` | 1000 | Task 1 value, not re-measured |
+| jq `max_bytes` | 262 144 | Task 1 value, not re-measured |
+| jq `max_line_bytes` | 65 536 | Task 1 value, not re-measured |
+| jq `max_filter_bytes` | 4096 | Task 1 value, not re-measured |
+| jq `max_input_bytes` | 1 048 576 | Task 1 value, not re-measured |
+| jq `memory_bytes` | 536 870 912 | Task 1 value; Linux only (`RLIMIT_AS`, `shared/pore/src/jq/worker.rs:30`) |
+| jq `timeout` | 5 s | Task 1 value; `until_false_is_stopped_by_the_timeout` used a 1 s timeout |
+
+Not measured: Windows, macOS, slow disks, a cold file cache, files near the 1 MiB cap.
+
+### 14.3 Item 5: regex cost
+
+Measured on the 10 000-file index, release build, two runs (`shared/pore/tests/measure.rs`).
+
+| Pattern | Time, two runs | Hits |
+|---|---|---|
+| `contents:/(a\|aa)+b/` | 0.024 and 0.022 s | 1000 |
+| `contents:/.*.*.*.*x/` | 0.026 and 0.023 s | not recorded |
+| `contents:/[a-z]{1,200}x/` | 0.027 and 0.030 s | not recorded |
+
+On this repository's tree the same three took 0.003, 0.034 and 0.024 s (one run each).
+
+Alternations of random 6-letter words: 50, 100, 150 and 200 words ran in 0.001 to 0.002 s (0 hits). 300, 400 and 583 words (583 is the largest that fits the 4096-byte query cap, `MAX_QUERY_BYTES` in `shared/pore/src/query.rs:21`) return `bad_argument` through the query parser. Built directly with tantivy's `RegexQuery::from_pattern`, 583 and 10 000 words return a `regex_compile` error before any search: "Compiled regex exceeds size limit of 1000 states" (tantivy-0.26.2, regex query). So the 10 000-alternation pattern of 11.5 cannot be built at all: it is refused, not slow.
+
+Outcome for 11.5: no pattern exceeded the deadline, let alone by an order of magnitude. The regex engine compiles to automata (no backtracking), and an oversized automaton is refused by tantivy. No mitigation was added. Residual risk (14.7): only these patterns were measured, on a generated tree with a small vocabulary; a hostile pattern on a very large real term dictionary was not measured.
+
+### 14.4 Items 1, 6, 7, 8, 10 and 12: outcomes
+
+**Item 1 (jq hang, allocation, stack).** All contained by the child process, the caps and the kill; the decision of 6.7 (child process) stands.
+
+- `until(false;.)` hangs and is stopped by the timeout: `until_false_is_stopped_by_the_timeout` (`tests/jq_runner.rs`, 1.01 to 1.03 s with a 1 s timeout).
+- `[range(0;1e9)]|length` is stopped by the memory limit on Linux: `memory_limit_stops_a_huge_allocation` (`JqFailed` in 4.2 to 4.9 s with a 256 MiB limit).
+- `def f:[f];f` aborts the child with a stack overflow, SIGABRT: `stack_overflow_is_contained` (`JqFailed`, the parent stays alive, 1.3 to 1.5 s).
+- `halt(n)` is `Err(Halt(n))` in the engine (`halt_is_an_error_not_an_exit`, `tests/jq_engine.rs`) and `BadArgument` through the child (`halt_in_the_child_is_bad_argument_and_the_parent_lives`, `tests/jq_runner.rs`); upstream's `unwrap_valr` would end the process.
+- `def f: f; f` was not run as a separate test; it belongs to the same family as `until(false;.)` and is not measured separately.
+- NaN and infinite outputs end the stream with `Runtime`; byte-string outputs pass as lossy UTF-8.
+
+**Item 6 (environment access).** `$ENV` does not exist (`dollar_env_is_undefined`) and `env` is absent (`env_is_undefined`, and `env_is_undefined_in_the_child` through the child). `localtime` and `strflocaltime` are excluded too, because they read `TZ` and `/etc/localtime` through jiff `tz/system/mod.rs:212`. The jaq-std natives are allow-listed (93 names, `ALLOWED_STD_FUNCTIONS`); the excluded set is `EXCLUDED_STD_FUNCTIONS` (`shared/pore/src/jq/engine.rs:58,74`); tests pin both (`std_function_set_is_exactly_the_allow_list`, `unlisted_std_function_is_absent_at_runtime`) and the jaq-core (10) and jaq-json (8) native names. jaq-json's natives and definitions are chained in (`length`, `tojson`, `fromjson`, `tonumber`, and others). Data imports (`import "x" as $d`) are a compile error (they panicked in upstream's setup); `include` is refused by the loader. A caller-supplied `strptime` with `%V` or `%Q` makes jiff read `/usr/share/zoneinfo` (read-only public data).
+
+**Item 7 (`shared/proc-guard`).** `proc-guard` kills process trees and has no memory limit, so it is not used; `Child::kill` on the calling thread suffices. The memory cap is `RLIMIT_AS` on Linux only (`shared/pore/src/jq/worker.rs:30`); the Windows job-object limit and the macOS resident-size watch are the ROADMAP gate for PR 2 (decision 8, owner ruling C). The worker also sets `RLIMIT_CORE` to 0 first, because a stack-overflow abort would otherwise leave a core file holding indexed content.
+
+**Item 8 (aggregation counts).** In tantivy 0.26.2 the terms-aggregation `doc_count` is a JSON number readable with `as_u64()` (`raw_terms_aggregation_counts_are_numbers`, `tests/file_index.rs`); the tool returns normalized `Bucket { key, count }` (`aggregate_ext_returns_numeric_counts`, `tests/search.rs`). The aggregation keeps tantivy's default size of 10 buckets.
+
+**Item 10 (file locks).** std `File::try_lock` and `try_lock_shared` suffice; acquisition retries until the deadline and then returns `busy`. On Unix the holder compares the locked file with the file at the path after taking the lock (`unlink_under_lock_makes_waiters_retry`, `removers_under_lock_never_overlap`, `tests/lock.rs`). On Windows the share mode is `READ|WRITE` without `FILE_SHARE_DELETE`, and a sharing violation (raw OS error 32) or delete-pending (5) open error is retried until the deadline (`shared/pore/src/lock.rs`). The Windows paths are compile-checked only (14.5).
+
+**Item 12 (cancel).** The mechanism (`NoMergePolicy`, never `rollback`, then `wait_merging_threads`) is observable with two scenarios, not one (14.6):
+
+- A, `cancel_starts_no_new_merge` (`tests/update.rs`): a cancel before any merge; the `Spec` arm keeps 9 segments, stable; the `NoPolicyControl` arm merges them to 2.
+- B, `cancel_waits_for_a_merge_in_flight` (`tests/update.rs`): a merge already running at the cancel; the `Spec` arm finishes it before returning and no merge thread is alive 500 ms later; the `RollbackControl` arm leaves 10 segment ids and 4 merge threads alive 500 ms later, the last gone 9.1 s after the return.
+
+Each test takes 35 to 45 s in a debug build. The Windows part of item 12 (renaming the directory at once) is not measured (14.5).
+
+### 14.5 Item 11: platforms
+
+| Platform | Result |
+|---|---|
+| Linux | The `safe_open` tests pass on kernel 7.0.0-44, where the `openat2` path is what runs. The component-walk fallback used for other Unix systems is covered through the `open_by_walk` seam (`shared/pore/src/safe_open.rs`, `tests/safe_open.rs`), but no committed test forces the `ENOSYS` or `EPERM` fallback from `openat2`. `unix_directories_are_0700` passes. |
+| Linux, oldest supported kernel | `not measured` |
+| Windows (rename and removal with mapped files, reparse points, `\\?\` paths, lock share mode) | `not measured`. The Windows code paths in `safe_open` and `lock` are compile-checked only, with `cargo check --target x86_64-pc-windows-gnu -p pore --all-targets`. The branch was unpushed and CI had not run when this section was written. |
+| macOS (whether any address-space limit is enforced) | `not measured`. |
+
+### 14.6 Amendments decided during PR 1a, and spec text now contradicted
+
+Decided during PR 1a (recorded in the plan ledger):
+
+1. jq function set: the natives of `jaq-core`, the allow-listed natives of `jaq-std` (93), and the natives and definitions of `jaq-json`; excluded: `env`, `localtime`, `strflocaltime`.
+2. Query limits: `MAX_QUERY_BYTES` 4096 and `MAX_QUERY_NESTING` 8 (`shared/pore/src/query.rs:21,25`). Tantivy's parser is exponential in bracket nesting (depth 14 took 0.47 s, 16 took 2.2 s, 18 took 7.6 s in a debug build; a depth of 3000 overflows the stack). A bad query is `bad_argument`.
+3. jq error status messages are cut to 2048 bytes (a longer one was read by the parent as a cut-off stream).
+4. The worker sets `RLIMIT_CORE` to 0.
+5. The cache key does not include the schema version; a stale-schema cache is rebuilt in place by `acquire_cache` (`old_schema_version_is_purged_and_rebuilt_in_place`, `tests/cache.rs`). This agrees with 6.3.
+6. A failed populate keeps an existing mismatched live directory; a marker-less one is removed.
+7. An item or byte cap means "exceeded": an exact fit followed by a silent endless loop ends as `Timeout`.
+
+Spec text now contradicted (owner has not approved an edit):
+
+| Section | Text | What is true now |
+|---|---|---|
+| 6.7 | "`env` is removed from the jq function set, with the jaq-std features pinned explicitly (`default-features = false`) so that a version bump cannot add a function" | `default-features = false` does not remove `env`. The engine allow-lists the jaq-std natives by name (`ALLOWED_STD_FUNCTIONS`, 93) and `std_function_set_is_exactly_the_allow_list` fails when the set changes; `localtime` and `strflocaltime` are excluded as well (14.4, item 6). Plan decision 1 records the correction. |
+| 2 (table, row on the writer lock) | "a second writer fails with `LockBusy`", evidence "tantivy 0.26.2 `src/indexer/index_writer.rs:979`" | tantivy raises `LockBusy` at `directory/mmap_directory/mod.rs:489-490` and `directory/directory.rs:201`; `index_writer.rs:979` is a unit test. |
+| 6.6 and 11, item 12 | The cancel mechanism is measured by one run: "Run with a merge forced by a low memory budget" (item 12), described as one mechanism in 6.6 | Two scenarios are needed and exist: A, cancel before any merge, and B, a merge already in flight (14.4, item 12). |
+| 11, item 5 | "Whether the regex query parser (`allow_regexes`) can be driven to unbounded cost by a hostile pattern." The PR 1a plan measures it with a 10 000-alternation pattern (the spec text of item 5 itself names no pattern). | That pattern cannot be built: tantivy refuses it with "Compiled regex exceeds size limit of 1000 states", and the query parser refuses 300 or more words (14.3). The measured patterns are not slow. |
+| 6.7 | "an address-space resource limit on Linux, a job object on Windows; macOS enforces no address-space limit reliably (HYPOTHESIS), so there the parent also watches the child's resident size and kills it above the cap" | PR 1a delivers the Linux `RLIMIT_AS` only. The Windows job-object limit and the macOS resident-size watch are not built; they are the ROADMAP gate for `pore-mcp-cc` (14.7). |
+| 6.7 | "kills the child on timeout (candidate: `shared/proc-guard`)" | Not used (14.4, item 7). It was a candidate, so this is an outcome, not an error. |
+| 6.5 and 9 | "`openat2` unavailable falls back to the component walk" is listed as a regression test | No committed test forces the `ENOSYS` or `EPERM` fallback; the component walk is tested through the `open_by_walk` seam (14.5). |
+| 6.3 | "mapped files ... (HYPOTHESIS, checked in PR 1a where a Windows host is available)" | No Windows host was available; it is `not measured` (14.5). |
+| 5 | `aggregate` returns buckets of `ext` (no bucket count stated) | At most 10 buckets, tantivy's default, without saying so (14.4, item 8). |
+
+### 14.7 Open risks for the owner
+
+1. **Windows and macOS jq memory cap (gate for PR 2).** The jq child has no memory cap on Windows and macOS. `pore-mcp-cc` must not ship until Windows has a job-object memory limit and macOS a resident-size watch, or the owner accepts the gap in writing (decision 8, owner ruling C). The ROADMAP has the item. The jq engine itself has no time, memory or recursion bound and runs only in the capped child.
+2. **Hostile regex, residual.** Only the patterns of 14.3 were measured, on a generated tree with a small vocabulary. A hostile pattern on a very large real term dictionary is not measured.
+3. **Orphaned worker.** An orphaned jq worker keeps running if the parent process dies mid-filter. No parent-death signal is set on purpose, because `PR_SET_PDEATHSIG` fires when the spawning thread exits. PR 2 decides the hardening.
+4. **Unmeasured platforms.** Windows and macOS are `not measured` and the Windows code is compile-checked only (14.5); the Windows parent-directory swap race in `safe_open` is narrowed, not closed (std only, no unsafe). The oldest supported Linux kernel and the `openat2` fallback are not measured either.
+5. **Other deferred minors.** `.gitignore` handling (decision 9: `require_git` is on when a `.git` or `.jj` exists at or above the canonical walk root; a nested repository below a non-git root over-excludes with the parent's rules, pinned by a test); a document deleted because a file was transiently unreadable during an update is not re-indexed until its mtime changes or `rebuild` is used; `truncated` can be false when a full candidate window (4 x (limit + 1), at most 1000) is entirely filtered by the threshold or by vanished files while more matches exist; nesting deeper than about 126 levels in a jq input or output is `jq_failed`.

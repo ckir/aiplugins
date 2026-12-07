@@ -2,14 +2,94 @@
 
 The search engine behind the `pore` plugins: a file index and, later, document collections,
 built on Tantivy, with a hardened jq filter child process for evaluation.
-Design: `docs/specs/2026-12-07-pore-plugin-design.md` (the binding authority).
+Design: `docs/specs/2026-12-07-pore-plugin-design.md` (the binding authority). The
+measurements behind the limits below are in its section 14.
 
-This crate is a scaffold for now; later tasks of the first engine PR fill it.
+This crate is a library. It has no front: the MCP servers that use it are later pull requests.
+
+## What the crate exports
+
+| Module | Contents |
+|---|---|
+| `roots` | Effective roots (`PORE_DIR`, client roots, working directory) and `dir` selection |
+| `safe_open` | The beneath-root open that every file read goes through |
+| `visibility` | Walk rules (hidden, ignore files, symlinks), glob filter, root-chain check |
+| `lock` | Shared and exclusive file locks with a deadline |
+| `layout`, `cache` | Where caches, collections and locks live; cache creation, rebuild, eviction, sweep and removal |
+| `file`, `common`, `language`, `location` | The file index (update and search), index infrastructure, stemmer languages, line positions |
+| `query` | Parsing of file-search queries |
+| `jq` | jq filters run in a child process under limits |
+| `search` | `search`, `index_status` and `index_clear` |
+| `limits`, `error` | `Limits` and its defaults; the error codes (`PoreError`, `Code`) |
+
+## Safety
+
+**Never indexed.** Hidden files, gitignored files, symlinks and anything that is not a regular
+file are never indexed. The rules apply to the walk root and to every directory between the
+selected root and it. A glob can only narrow the set; it cannot re-include a file the rules
+refuse.
+
+**What is read, and how.** Every read of a file goes through one safe-open beneath the selected
+root, at indexing and at query time. On Linux it uses `openat2` with `RESOLVE_BENEATH |
+RESOLVE_NO_SYMLINKS`; elsewhere it walks the components with no-follow opens. The open is
+non-blocking on Unix, and the handle is checked (regular file, size within the cap) before
+reading. A hit whose file has vanished or been swapped is skipped.
+
+**Where files live.** The caller never chooses a location. Caches are under
+`<cache dir>/pore/caches/<hash>/`; collections and lock files are under `<data dir>/pore/`
+(`collections/` and `locks/`). The three directories are created with mode 0700 on Unix, and a
+layout in which `caches/` overlaps `collections/` or `locks/` is refused.
+
+**Plain statement.** Excluding hidden and gitignored files reduces the chance of exposing
+secrets; it does not remove it. The cache holds a plaintext copy of every indexed file (spec
+6.2).
+
+## Limits
+
+Defaults of `Limits::default()` and `JqLimits::default()`, measured on Linux 2026-12-07 (spec
+section 14).
+
+| Limit | Default |
+|---|---|
+| Files per index | 50 000 |
+| Bytes per file | 1 048 576 |
+| Lines per hit | 20 |
+| Result limit (default, maximum) | 20, 100 |
+| Output bytes | 200 000 |
+| Deadline | 30 s |
+| Cache budget | 536 870 912 bytes |
+| Index writer memory | 50 000 000 bytes |
+| jq outputs, output bytes | 1000, 262 144 |
+| jq line bytes, filter bytes, input bytes | 65 536, 4096, 1 048 576 |
+| jq memory (Linux only) | 536 870 912 bytes |
+| jq timeout | 5 s |
+| Query bytes, bracket nesting | 4096, 8 |
 
 ## Platforms
 
 Not measured on Windows or macOS. Every figure and behaviour claim in this crate holds for
-Linux only until the Windows and macOS measurement task says otherwise.
+Linux only until a measurement on those systems says otherwise. The Windows paths of
+`safe_open` and `lock` are compile-checked only. The jq child has no memory cap on Windows and
+macOS.
+
+## Known limitations
+
+- Windows: the parent-directory swap race in safe-open is narrowed, not closed (std only, no
+  unsafe). The Windows and macOS code is compile-checked and covered by CI only after the push.
+- `.gitignore` handling: `require_git` is on when a `.git` or `.jj` exists at or above the
+  canonical walk root. A nested repository below a non-git root over-excludes with the
+  parent's `.gitignore` rules (pinned by a test).
+- A document deleted because a file was transiently unreadable during an update is not
+  re-indexed until its mtime changes or `rebuild` is used.
+- `truncated` can be false when a full candidate window (4 x (limit + 1), at most 1000) is
+  entirely filtered by the threshold or by vanished files while more matches exist.
+- `aggregate` returns at most 10 buckets (tantivy's default) without saying so.
+- An orphaned jq worker keeps running if the parent process dies mid-filter. No
+  parent-death signal is set on purpose, because `PR_SET_PDEATHSIG` fires when the spawning
+  thread exits; the first front decides the hardening.
+- The jq child has no memory cap on Windows and macOS. The jq engine itself has no time,
+  memory or recursion bound and runs only in the capped child.
+- Nesting deeper than about 126 levels in a jq input or output is `jq_failed`.
 
 ## Third-party code
 
