@@ -144,7 +144,7 @@ fn ensure_locks_dir(locks_dir: &Path) -> Result<()> {
         .map_err(|e| PoreError::new(Code::Internal, format!("{}: {e}", locks_dir.display())))
 }
 
-fn open_lock_file(path: &Path) -> Result<File> {
+fn open_lock_file(path: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -157,9 +157,18 @@ fn open_lock_file(path: &Path) -> Result<File> {
         use std::os::windows::fs::OpenOptionsExt;
         options.share_mode(SHARE_READ_WRITE);
     }
-    options
-        .open(path)
-        .map_err(|e| PoreError::new(Code::Internal, format!("{}: {e}", path.display())))
+    options.open(path)
+}
+
+/// Whether an open failed only because another party is deleting the file.
+///
+/// On Windows a remover opens the file with DELETE access, so an opener whose
+/// share mode omits `FILE_SHARE_DELETE` (ours, by design) can get
+/// `ERROR_SHARING_VIOLATION` (32) while the delete runs, and a file in the
+/// delete-pending state answers `ERROR_ACCESS_DENIED` (5). Both pass once the
+/// remover is done, so they are waited out like a held lock. Never true elsewhere.
+fn is_transient_open_error(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 5))
 }
 
 /// Whether the held file is the file now at `path`. A path that is gone counts
@@ -181,7 +190,23 @@ fn same_file(file: &File, path: &Path) -> Result<bool> {
 fn acquire_path(locks_dir: &Path, path: &Path, mode: Mode, deadline: Instant) -> Result<Guard> {
     ensure_locks_dir(locks_dir)?;
     loop {
-        let file = open_lock_file(path)?;
+        let file = match open_lock_file(path) {
+            Ok(file) => file,
+            Err(e) if is_transient_open_error(&e) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(busy(path));
+                }
+                std::thread::sleep(POLL.min(deadline - now));
+                continue;
+            }
+            Err(e) => {
+                return Err(PoreError::new(
+                    Code::Internal,
+                    format!("{}: {e}", path.display()),
+                ));
+            }
+        };
         loop {
             let attempt = match mode {
                 Mode::Shared => file.try_lock_shared(),
@@ -253,4 +278,33 @@ pub fn acquire_all(
         guards.push(acquire_path(locks_dir, path, mode, deadline)?);
     }
     Ok(guards)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn sharing_violation_and_access_denied_are_transient_opens() {
+        assert!(is_transient_open_error(&std::io::Error::from_raw_os_error(
+            32
+        )));
+        assert!(is_transient_open_error(&std::io::Error::from_raw_os_error(
+            5
+        )));
+        assert!(!is_transient_open_error(
+            &std::io::Error::from_raw_os_error(2)
+        ));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn no_open_error_is_transient_off_windows() {
+        for code in [32, 5, 2] {
+            assert!(!is_transient_open_error(
+                &std::io::Error::from_raw_os_error(code)
+            ));
+        }
+    }
 }
