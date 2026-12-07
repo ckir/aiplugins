@@ -48,7 +48,7 @@ impl std::error::Error for JqError {}
 /// - `env`: returns every variable of the process environment
 ///   (`jaq-std-3.0.4 src/lib.rs:585-590`).
 /// - `localtime` and `strflocaltime`: read the `TZ` variable and
-///   `/etc/localtime` through jiff (`jiff-0.2.46 src/tz/system/unix.rs:212`),
+///   `/etc/localtime` through jiff (`jiff-0.2.46 src/tz/system/mod.rs:212`),
 ///   so a filter could learn the host's time zone. `gmtime` and `strftime`
 ///   (UTC) stay.
 pub const EXCLUDED_STD_FUNCTIONS: &[&str] = &["env", "localtime", "strflocaltime"];
@@ -61,6 +61,12 @@ pub const EXCLUDED_STD_FUNCTIONS: &[&str] = &["env", "localtime", "strflocaltime
 ///
 /// `now` reads the system clock and stays. `debug_empty` and `stderr_empty` go
 /// through the `log` facade and print nothing unless a logger is installed.
+/// `strptime` with `%V` or `%Q` makes jiff initialise its zoneinfo database
+/// (`jiff-0.2.46 src/fmt/strtime/mod.rs:1482-1483`): it reads `TZDIR`, lists
+/// `/usr/share/zoneinfo` and reads a TZif file
+/// (`src/tz/db/zoneinfo/enabled.rs:43-72`). That is read-only public data at
+/// paths the caller does not control, but the process that runs the engine
+/// must tolerate it.
 pub const ALLOWED_STD_FUNCTIONS: &[&str] = &[
     "acos",
     "acosh",
@@ -158,6 +164,9 @@ pub const ALLOWED_STD_FUNCTIONS: &[&str] = &[
 ];
 
 /// A compiled jq filter that can be run against JSON values.
+///
+/// The engine has no time, memory or recursion bound of its own: run it only
+/// inside the capped child process.
 pub struct JqEngine {
     filter: jaq_core::Filter<data::JustLut<Val>>,
 }
@@ -206,6 +215,13 @@ pub fn compile_with_allow(filter: &str, allow: &[&str]) -> Result<JqEngine, JqEr
         .load(&arena, program)
         .map_err(|errs| JqError::Compile(format!("{errs:?}")))?;
 
+    // `import "f" as $d;` binds a variable that the engine never supplies
+    // (`Vars::new([])`); left alone, running the filter would panic at
+    // `jaq-core-3.1.2 src/filter.rs:549`. `include` is already refused by the
+    // loader's read stub. `load::import` visits exactly the data imports.
+    jaq_core::load::import(&modules, |_| Err("data import not supported".to_string()))
+        .map_err(|errs| JqError::Compile(format!("{errs:?}")))?;
+
     let filter = Compiler::default()
         .with_funs(funs)
         .compile(modules)
@@ -227,9 +243,13 @@ impl JqEngine {
     /// Run the filter on `input`, handing each output to `sink` as it is
     /// produced; stops when the sink returns `Break`.
     ///
+    /// The engine bounds neither time, memory nor recursion (see [`JqEngine`]).
+    ///
     /// # Errors
     /// [`JqError::Runtime`] when the input or an output cannot be converted or
-    /// the filter raises an error; [`JqError::Halt`] when it calls `halt(n)`.
+    /// the filter raises an error; an output that is not JSON (`NaN`, an
+    /// infinity) ends the stream with `Runtime`;
+    /// [`JqError::Halt`] when it calls `halt(n)`.
     pub fn run_stream(
         &self,
         input: serde_json::Value,

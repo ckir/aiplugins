@@ -227,3 +227,142 @@ fn unlisted_std_function_is_absent_at_runtime() {
         "a name missing from the allow-list must not compile, got {result:?}"
     );
 }
+
+#[test]
+fn data_import_is_a_compile_error_not_a_panic() {
+    // No catch_unwind on purpose: a panic fails the test.
+    for filter in [r#"import "a" as $d; $d"#, r#"import "a" as $d; ."#] {
+        let result = JqEngine::compile(filter);
+        assert!(
+            matches!(result, Err(JqError::Compile(_))),
+            "`{filter}` must be a compile error, got {result:?}"
+        );
+    }
+}
+
+#[test]
+fn include_is_a_compile_error() {
+    let result = JqEngine::compile(r#"include "a"; ."#);
+    assert!(
+        matches!(result, Err(JqError::Compile(_))),
+        "`include` must be a compile error, got {result:?}"
+    );
+}
+
+#[test]
+fn io_capable_names_do_not_compile() {
+    let names = [
+        "input",
+        "inputs",
+        "input_filename",
+        "$ENV",
+        "$__loc__",
+        "$__prog_args",
+        "env",
+        "localtime",
+        "strflocaltime",
+        "modulemeta",
+        "get_search_list",
+        "input_line_number",
+        "$ENV.PATH",
+        "env.PATH",
+        "now | localtime",
+        "0 | strflocaltime(\"%Y\")",
+    ];
+    let compiled: Vec<&str> = names
+        .into_iter()
+        .filter(|f| JqEngine::compile(f).is_ok())
+        .collect();
+    assert!(
+        compiled.is_empty(),
+        "these I/O-capable filters compile and must not: {compiled:?}"
+    );
+}
+
+#[test]
+fn runtime_error_is_runtime() {
+    let engine = JqEngine::compile(r#"error("x")"#).unwrap();
+    let result = run(&engine, json!(null));
+    assert!(
+        matches!(result, Err(JqError::Runtime(_))),
+        "`error(\"x\")` must be Runtime, got {result:?}"
+    );
+}
+
+#[test]
+fn outputs_before_a_halt_are_delivered() {
+    let engine = JqEngine::compile("1, halt_error(5)").unwrap();
+    let mut out = Vec::new();
+    let result = engine.run_stream(json!(null), &mut |v| {
+        out.push(v);
+        ControlFlow::Continue(())
+    });
+    assert_eq!(out, vec![json!(1)]);
+    assert!(
+        matches!(result, Err(JqError::Halt(5))),
+        "expected Err(Halt(5)), got {result:?}"
+    );
+}
+
+#[test]
+fn halt_inside_try_still_halts() {
+    let engine = JqEngine::compile("try halt(4)").unwrap();
+    let result = run(&engine, json!(null));
+    assert!(
+        matches!(result, Err(JqError::Halt(4))),
+        "`try halt(4)` must still halt, got {result:?}"
+    );
+}
+
+#[test]
+fn non_json_output_is_a_runtime_error_not_a_panic() {
+    for filter in ["nan", "[nan]"] {
+        let engine = JqEngine::compile(filter).unwrap();
+        let result = run(&engine, json!(null));
+        assert!(
+            matches!(result, Err(JqError::Runtime(_))),
+            "`{filter}` must be Runtime, got {result:?}"
+        );
+    }
+}
+
+#[test]
+fn function_names_are_sorted_and_unique() {
+    let names = function_names();
+    let mut expected = names.clone();
+    expected.sort();
+    expected.dedup();
+    assert_eq!(names, expected);
+    assert!(!names.is_empty());
+}
+
+#[test]
+fn jaq_core_natives_are_pinned() {
+    let current: BTreeSet<&str> = jaq_core::funs::<jaq_core::data::JustLut<jaq_json::Val>>()
+        .map(|f| f.0)
+        .collect();
+    let pinned: BTreeSet<&str> = CORE_NATIVES.iter().copied().collect();
+    let added: Vec<&str> = current.difference(&pinned).copied().collect();
+    let removed: Vec<&str> = pinned.difference(&current).copied().collect();
+    assert!(
+        added.is_empty() && removed.is_empty(),
+        "jaq-core's native function set changed: added {added:?}, removed {removed:?}. \
+         jaq-core's natives are not filtered by an allow-list, so review each added one \
+         for I/O, environment, clock, time-zone or process access before accepting it \
+         here; if one is unsafe, filter it out in src/jq/engine.rs."
+    );
+}
+
+/// The sorted names of `jaq_core::funs()` in jaq-core 3.1.2, reviewed.
+const CORE_NATIVES: &[&str] = &[
+    "error_empty",
+    "first",
+    "key_values",
+    "keys_unsorted",
+    "last",
+    "limit",
+    "path",
+    "path_value",
+    "range",
+    "skip",
+];
