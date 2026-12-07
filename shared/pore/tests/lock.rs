@@ -408,3 +408,20 @@ fn windows_open_lock_file_cannot_be_deleted() {
     );
     drop(two);
 }
+
+/// Capstone r4, SC-1: a shared guard that is asked to remove the file must not
+/// unlink it, or an exclusive acquirer creates a new file and enters beside the
+/// other shared holder.
+#[test]
+fn removing_through_a_shared_guard_keeps_the_exclusion() {
+    let f = fixture();
+    let s1 = acquire(&f.locks, &f.ws1, Mode::Shared, far()).unwrap();
+    let s2 = acquire(&f.locks, &f.ws1, Mode::Shared, far()).unwrap();
+    let path = s1.path().to_path_buf();
+    s1.remove_file();
+    assert!(path.exists(), "a shared guard must leave the file in place");
+    let err = acquire(&f.locks, &f.ws1, Mode::Exclusive, soon(100)).unwrap_err();
+    assert_eq!(err.code, Code::Busy, "{err}");
+    drop(s2);
+    acquire(&f.locks, &f.ws1, Mode::Exclusive, far()).unwrap();
+}

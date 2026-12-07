@@ -46,6 +46,11 @@ All notable changes to the `pore` engine crate are documented here.
   2.2 s); a Windows root-relative `dir` (`\other`) is refused like `C:foo`; a metadata file
   that failed to write leaves no `.tmp` behind; the parse-error hint lists the `ext` field; a
   workspace root that is a file is named in the error.
+- Fixes found in the AGY-CAPSTONE (round 4): a jq worker that inherited a hard address-space
+  limit below `memory_bytes` keeps the lower limit instead of failing to start (it exited 3 and
+  every call was `jq_failed`); removing a lock file through a shared guard no longer breaks
+  exclusion for the other shared holders; `clear` and `evict` no longer leave the lock file of a
+  cache that is gone, and `evict` stops counting a vanished cache against the budget.
 
 ### Changed
 

@@ -51,8 +51,10 @@ pub struct SafeFile {
 /// Open `rel` beneath `root` for reading.
 ///
 /// `root` is canonical. `rel` must be non-empty and made only of normal
-/// components: an empty path, `.`, `..`, a root or a drive prefix is refused with
-/// [`Refused::NotRegular`]; on Windows so is a component that names a drive,
+/// components: an empty path, a leading `.`, `..`, a root or a drive prefix is
+/// refused with [`Refused::NotRegular`] (`Path::components` itself drops an
+/// interior `.` and a trailing separator, and `rel` is always one the indexer
+/// built, so neither occurs); on Windows so is a component that names a drive,
 /// stream or DOS device (see `windows_component_ok`). No component of `rel` may be
 /// a symlink, the last one must be a regular file, and the handle is checked
 /// (regular, `len <= max_bytes`) before it is returned. On Unix the symlink

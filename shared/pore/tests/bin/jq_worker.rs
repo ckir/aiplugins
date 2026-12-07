@@ -19,6 +19,9 @@
 //!   `PORE_TEST_LEAK` is set, otherwise run as the normal worker.
 //! - `--test-stall-after-status`: read the request, write a `done` status
 //!   line, then sleep with stdout open.
+//! - `--test-close-stdout-then-stall` (unix): the same, but stdout is closed
+//!   before the sleep, so the parent sees the end of the stream and a worker that
+//!   does not exit.
 
 use std::io::{Read, Write};
 
@@ -57,6 +60,22 @@ fn main() {
             let mut out = std::io::stdout().lock();
             out.write_all(b"{\"s\":\"done\"}\n").expect("write status");
             out.flush().expect("flush status");
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+        }
+        #[cfg(unix)]
+        Some("--test-close-stdout-then-stall") => {
+            use std::os::fd::{FromRawFd, OwnedFd};
+            let mut request = Vec::new();
+            let _ = std::io::stdin().lock().read_to_end(&mut request);
+            {
+                let mut out = std::io::stdout().lock();
+                out.write_all(b"{\"s\":\"done\"}\n").expect("write status");
+                out.flush().expect("flush status");
+            }
+            // SAFETY: fd 1 is stdout, owned by this process and not used again.
+            drop(unsafe { OwnedFd::from_raw_fd(1) });
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(60));
             }

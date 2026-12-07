@@ -165,12 +165,18 @@ fn status_for(error: &JqError) -> String {
 
 #[cfg(target_os = "linux")]
 fn set_memory_limit(memory_bytes: u64) -> std::io::Result<()> {
-    use rustix::process::{setrlimit, Resource, Rlimit};
+    use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+    // Never raise a limit this process inherited: a hard limit below
+    // `memory_bytes` (a container, a service unit, `ulimit -v`) makes the raise
+    // fail with `EPERM`, and the worker would exit before it read the request.
+    // The lower of the two applies (capstone r4, PP-1).
+    let inherited = getrlimit(Resource::As);
+    let lower = |have: Option<u64>| Some(have.map_or(memory_bytes, |h| h.min(memory_bytes)));
     setrlimit(
         Resource::As,
         Rlimit {
-            current: Some(memory_bytes),
-            maximum: Some(memory_bytes),
+            current: lower(inherited.current),
+            maximum: lower(inherited.maximum),
         },
     )
     .map_err(std::io::Error::from)

@@ -349,7 +349,14 @@ pub fn evict(layout: &Layout, budget: u64, keep: &str) -> Result<usize> {
             Err(e) => return Err(e),
         };
         if !has_marker(&dir) {
-            // Gone or replaced between the scan and the lock.
+            // Gone or replaced between the scan and the lock. The exclusive
+            // lock is held, so its file goes too (it was created by `acquire`
+            // if the cache had vanished), and a vanished cache no longer counts
+            // against the budget (capstone r4, SC-2).
+            guard.remove_file();
+            if !dir.exists() {
+                total = total.saturating_sub(entry.bytes);
+            }
             continue;
         }
         match remove_dir(layout, &entry.key, guard) {
@@ -455,6 +462,8 @@ pub fn clear(layout: &Layout, keys: &[String], deadline: Instant) -> Result<usiz
             continue;
         };
         if !has_marker(&layout.caches.join(key)) {
+            // Nothing to clear; do not leave the lock file `acquire_all` created.
+            guard.remove_file();
             continue;
         }
         remove_dir(layout, key, guard)?;

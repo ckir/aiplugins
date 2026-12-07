@@ -49,6 +49,7 @@ pub enum Mode {
 pub struct Guard {
     file: File,
     path: PathBuf,
+    mode: Mode,
 }
 
 impl Guard {
@@ -65,8 +66,16 @@ impl Guard {
     /// closed first, because an open file cannot be deleted, and a failed
     /// delete (another process has it open) is ignored and leaves an empty
     /// file. Any failure to delete leaves an empty file, which is harmless.
+    ///
+    /// A shared guard only releases its lock and never deletes the file: other
+    /// shared holders keep their lock on the old inode, and a deleted file lets
+    /// an exclusive acquirer create a new one and enter beside them (capstone r4,
+    /// SC-1).
     pub fn remove_file(self) {
-        let Guard { file, path } = self;
+        let Guard { file, path, mode } = self;
+        if mode == Mode::Shared {
+            return;
+        }
         if cfg!(windows) {
             drop(file);
             let _ = std::fs::remove_file(&path);
@@ -242,6 +251,7 @@ fn acquire_path(locks_dir: &Path, path: &Path, mode: Mode, deadline: Instant) ->
         return Ok(Guard {
             file,
             path: path.to_path_buf(),
+            mode,
         });
     }
 }

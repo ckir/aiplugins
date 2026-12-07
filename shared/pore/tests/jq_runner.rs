@@ -386,3 +386,52 @@ fn huge_timeout_does_not_panic() {
     let out = run_jq(&worker(), "1", &json!(null), &l).unwrap();
     assert_eq!(out.outputs, vec![json!(1)]);
 }
+
+/// Capstone r4, MG-1: a worker that writes its status line, closes stdout and
+/// then does not exit is killed at the timeout. This is the only test that
+/// reaches the wait for the child after a status line (`exited_before`).
+#[cfg(unix)]
+#[test]
+fn status_line_then_closed_stdout_and_stall_is_killed_at_the_timeout() {
+    let l = JqLimits {
+        timeout: Duration::from_secs(1),
+        ..limits()
+    };
+    let start = Instant::now();
+    let (res, pid) = run_jq_with_child(
+        &worker_mode("--test-close-stdout-then-stall"),
+        ".",
+        &json!(1),
+        &l,
+    );
+    let elapsed = start.elapsed();
+    assert_eq!(res.unwrap_err().code, Code::Timeout);
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "took {elapsed:?} for a 1 s timeout"
+    );
+    assert_process_gone(pid);
+}
+
+/// Capstone r4, PP-1: a worker that inherited a hard address-space limit below
+/// `memory_bytes` must keep the lower limit, not fail with `EPERM`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tighter_inherited_address_space_limit_is_kept_not_fatal() {
+    let w = WorkerCommand {
+        program: PathBuf::from("sh"),
+        args: vec![
+            OsString::from("-c"),
+            OsString::from("ulimit -v 4194304 && exec \"$0\" \"$@\""),
+            OsString::from(env!("CARGO_BIN_EXE_pore-jq-worker")),
+            OsString::from("--jq-worker"),
+        ],
+        extra_args: Vec::new(),
+    };
+    let l = JqLimits {
+        memory_bytes: 8 * 1024 * 1024 * 1024,
+        ..limits()
+    };
+    let out = run_jq(&w, ".", &json!(1), &l).expect("the worker must start");
+    assert_eq!(out.outputs, vec![json!(1)]);
+}

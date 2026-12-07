@@ -789,3 +789,15 @@ fn unix_directories_are_0700() {
     assert_eq!(temp_mode.get(), 0o700, "temp directory");
     assert_eq!(mode(&dir), 0o700, "cache directory");
 }
+
+/// Capstone r4, SC-2: clearing a key that has no cache must not leave the lock
+/// file `acquire_all` created for it.
+#[test]
+fn clear_of_a_missing_cache_leaves_no_lock_file() {
+    let f = fixture();
+    let before = fs::read_dir(&f.layout.locks).unwrap().count();
+    let removed = clear(&f.layout, &[k('a')], far()).unwrap();
+    assert_eq!(removed, 0);
+    let after = fs::read_dir(&f.layout.locks).unwrap().count();
+    assert_eq!(after, before, "a lock file was left behind");
+}
