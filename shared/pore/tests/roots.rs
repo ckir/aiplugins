@@ -179,3 +179,55 @@ fn missing_dir_is_not_found() {
     let e = select(&roots, Some("no-such-dir")).unwrap_err();
     assert_eq!(e.code, Code::NotFound);
 }
+
+#[test]
+fn missing_path_outside_roots_is_outside_roots() {
+    let a = TempDir::new().unwrap();
+    let other = TempDir::new().unwrap();
+    let roots = vec![canon(a.path())];
+    let missing = other.path().join("does-not-exist");
+    let existing = select(&roots, other.path().to_str()).unwrap_err();
+    let e = select(&roots, missing.to_str()).unwrap_err();
+    assert_eq!(e.code, Code::OutsideRoots);
+    assert_eq!(e.code, existing.code);
+}
+
+#[test]
+fn missing_path_escaping_with_dotdot_is_outside_roots() {
+    let parent = TempDir::new().unwrap();
+    let root = parent.path().join("root");
+    fs::create_dir(&root).unwrap();
+    let roots = vec![canon(&root)];
+    let dir = format!("{}/missing/../../no-such-name", roots[0].display());
+    let e = select(&roots, Some(&dir)).unwrap_err();
+    assert_eq!(e.code, Code::OutsideRoots);
+}
+
+#[test]
+fn missing_path_inside_roots_is_not_found() {
+    let a = TempDir::new().unwrap();
+    let roots = vec![canon(a.path())];
+    let abs = roots[0].join("missing").join("deeper");
+    let e = select(&roots, abs.to_str()).unwrap_err();
+    assert_eq!(e.code, Code::NotFound);
+    let e = select(&roots, Some("missing/../also-missing")).unwrap_err();
+    assert_eq!(e.code, Code::NotFound);
+}
+
+#[cfg(unix)]
+#[test]
+fn outside_roots_message_does_not_print_the_resolved_target() {
+    let root = TempDir::new().unwrap();
+    let outside = TempDir::new().unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("escape-link")).unwrap();
+    let roots = vec![canon(root.path())];
+    let e = select(&roots, Some("escape-link")).unwrap_err();
+    assert_eq!(e.code, Code::OutsideRoots);
+    assert!(e.message.contains("escape-link"), "{}", e.message);
+    let target = canon(outside.path());
+    assert!(
+        !e.message.contains(target.to_str().unwrap()),
+        "{}",
+        e.message
+    );
+}

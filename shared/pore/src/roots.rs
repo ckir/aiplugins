@@ -10,7 +10,7 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::error::{Code, PoreError, Result};
 
@@ -125,9 +125,11 @@ pub fn select(roots: &[PathBuf], dir: Option<&str>) -> Result<Selected> {
     } else {
         first.join(given)
     };
-    let target = canonical(&joined, "dir")?;
+    let (target, exists) = resolve(&joined);
     // The roots are canonicalized again so containment compares like with like;
-    // a root that no longer exists simply cannot contain anything.
+    // a root that no longer exists simply cannot contain anything. Containment
+    // is decided first, so the answer never depends on whether the path exists
+    // and the messages echo the caller's own text, never the resolved target.
     let root = std::iter::once(first)
         .chain(
             roots
@@ -138,10 +140,51 @@ pub fn select(roots: &[PathBuf], dir: Option<&str>) -> Result<Selected> {
         .filter(|r| target.starts_with(r))
         .max_by_key(|r| r.components().count());
     match root {
-        Some(root) => Ok(Selected { root, dir: target }),
+        Some(root) if exists => Ok(Selected { root, dir: target }),
+        Some(_) => Err(PoreError::new(
+            Code::NotFound,
+            format!("dir `{dir}` does not exist"),
+        )),
         None => Err(PoreError::new(
             Code::OutsideRoots,
-            format!("{} is outside every root", target.display()),
+            format!("dir `{dir}` is outside every root"),
         )),
     }
+}
+
+/// Resolve an absolute path component by component without failing on a
+/// missing one: an existing component is replaced by its canonical form (which
+/// follows symlinks); once a component is missing, or cannot be resolved, the
+/// rest is applied lexically (`..` pops, a name appends). Returns the resolved
+/// path and whether every component existed.
+fn resolve(path: &Path) -> (PathBuf, bool) {
+    let mut prefix = PathBuf::new();
+    let mut exists = true;
+    for c in path.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir => {
+                prefix = PathBuf::from(c.as_os_str());
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                prefix.pop();
+            }
+            Component::Normal(name) => {
+                let next = prefix.join(name);
+                if exists && fs::symlink_metadata(&next).is_ok() {
+                    match fs::canonicalize(&next) {
+                        Ok(real) => {
+                            prefix = real;
+                            continue;
+                        }
+                        Err(_) => exists = false,
+                    }
+                } else {
+                    exists = false;
+                }
+                prefix = next;
+            }
+        }
+    }
+    (prefix, exists)
 }
