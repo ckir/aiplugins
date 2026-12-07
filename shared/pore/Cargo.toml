@@ -1,0 +1,45 @@
+[package]
+name = "pore"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish = false
+
+[lib]
+name = "pore"
+
+[package.metadata.dist]
+dist = false
+
+[dependencies]
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+chrono = { version = "0.4", features = ["serde"] }
+ignore = "=0.4.34"
+tantivy = { version = "=0.26.2", default-features = false, features = ["mmap", "lz4-compression", "stemmer"] }
+jaq-core = "3.1"
+jaq-std = { version = "=3.0.4", default-features = false, features = ["std", "format", "log", "math", "regex", "time"] }
+jaq-json = { version = "2", features = ["serde"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+[[bin]]
+name = "pore-jq-worker"
+path = "tests/bin/jq_worker.rs"
+test = false
+
+[[bin]]
+name = "pore-hold-lock"
+path = "tests/bin/hold_lock.rs"
+test = false
+
+[dev-dependencies]
+tempfile = "3"

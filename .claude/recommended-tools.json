@@ -38,5 +38,13 @@
       "~/.rustup/toolchains/stable-x86_64-pc-windows-msvc/lib/rustlib/wasm32-wasip1/lib/self-contained/libc.a",
       "~/.rustup/toolchains/stable-x86_64-pc-windows-gnu/lib/rustlib/wasm32-wasip1/lib/self-contained/libc.a"
     ]
+  },
+  {
+    "name": "rsutils source (pinned a4b461b, the commit shared/pore is vendored from)",
+    "why": "Every behavioural statement about the vendored pore code in docs/specs/2026-12-07-pore-plugin-design.md and in the re-import procedure of shared/pore/THIRD-PARTY-NOTICE.md is cited path:line at that commit. Settle questions by reading the source (read-only, untrusted: grep and read from outside, never build or run inside it), not by probing. Expected under ~/.cache/aiplugins/rsutils-src.",
+    "install": "export RSUTILS=~/.cache/aiplugins/rsutils-src && mkdir -p $RSUTILS && git -C $RSUTILS init -q && git -C $RSUTILS remote add origin https://github.com/ckir/rsutils.git && git -C $RSUTILS fetch --depth 1 origin a4b461b8a3cf0b3303bb3f3c788d54291c9a07b4 && git -C $RSUTILS checkout -q FETCH_HEAD",
+    "file_exists": [
+      "~/.cache/aiplugins/rsutils-src/libs/pore-core/src/file.rs"
+    ]
   }
 ]
