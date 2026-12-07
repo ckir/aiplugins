@@ -10,6 +10,7 @@
 
 pub mod error;
 pub mod limits;
+pub mod lock;
 pub mod roots;
 pub mod safe_open;
 pub mod visibility;
