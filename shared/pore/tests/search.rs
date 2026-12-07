@@ -692,6 +692,57 @@ fn cache_over_budget_is_too_large_and_purged() {
     assert!(cache::list(&f.env.layout).unwrap().is_empty());
 }
 
+/// Every file below `dir` with its size (recursive).
+fn tree_files(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&next) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match entry.metadata() {
+                Ok(m) if m.is_dir() => pending.push(path),
+                Ok(m) => found.push((path, m.len())),
+                Err(_) => {}
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn too_large_update_of_a_cached_workspace_purges_the_cache() {
+    let mut f = fx(&[("a.txt", "needle one"), ("b.txt", "needle two")]);
+    let key = key_of(&f.root, &f.root, "english", &[]);
+    search(&f.env, &req("needle")).unwrap();
+    assert!(live(&f.env, &key).exists());
+
+    // The tree grows past the cap: the update indexes files it meets before the
+    // cap, then fails. Whatever it wrote must not stay behind.
+    for i in 0..6 {
+        write(&f.root, &format!("new{i}.txt"), &format!("needle fresh {i}"));
+    }
+    f.env.limits.max_files = 3;
+    let e = search(&f.env, &req("needle")).unwrap_err();
+    assert_eq!(e.code, Code::TooLarge);
+    let after_first = tree_files(&f.env.layout.caches);
+    assert!(!live(&f.env, &key).exists(), "the cache is removed");
+
+    let e = search(&f.env, &req("needle")).unwrap_err();
+    assert_eq!(e.code, Code::TooLarge);
+    let after_second = tree_files(&f.env.layout.caches);
+    assert!(
+        after_second.len() <= after_first.len()
+            && after_second.iter().map(|x| x.1).sum::<u64>()
+                <= after_first.iter().map(|x| x.1).sum::<u64>(),
+        "a failing search must not grow the cache directory: {} files before, {} after",
+        after_first.len(),
+        after_second.len()
+    );
+}
+
 #[test]
 fn eviction_removes_an_old_cache_after_a_search() {
     let files = [

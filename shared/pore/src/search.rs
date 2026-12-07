@@ -311,14 +311,17 @@ fn update_phase(env: &Env, p: &Prepared, deadline: Instant) -> Result<PathBuf> {
         let mut index = FileIndex::open(root, dir, Some(&live), &p.config, &env.limits)?;
         match run_update(env, &mut index, p.rebuild, deadline) {
             Ok(_) => drop(index),
-            Err(e) if e.code == Code::Timeout => {
-                // A cancelled update leaves discarded segments behind: purge.
+            // Busy: the writer was never opened, so nothing was written.
+            Err(e) if e.code == Code::Busy => return Err(e),
+            Err(e) => {
+                // Timeout, TooLarge, Internal: the abandoned writer finalized its
+                // buffers into segment files that nothing collects (Tantivy
+                // collects only after a commit). Purge, so a failing call cannot
+                // grow the directory past the budget.
                 drop(index);
                 let _ = cache::remove_dir(&env.layout, &p.key, guard);
                 return Err(e);
             }
-            // TooLarge, Busy and the rest leave the previous cache as it was.
-            Err(e) => return Err(e),
         }
     }
     let bytes = cache::dir_size(&live);
