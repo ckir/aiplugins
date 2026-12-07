@@ -9,7 +9,7 @@ All notable changes to the `pore` engine crate are documented here.
 - Roots and safe-open: effective roots (`PORE_DIR`, client roots, working directory), `dir`
   selection, and one beneath-root open (`openat2` on Linux, a no-follow component walk
   elsewhere) for every file read.
-- Visibility rules: hidden files, ignore files and symlinks are never indexed or read, the
+- Visibility rules: hidden files, files matched by git ignore files (`.ignore` is not read) and symlinks are never indexed or read, the
   rules apply to the walk root and its chain, and a glob can only narrow the set.
 - Locks: shared and exclusive file locks on the standard library, retried to a deadline and
   then `busy`, with sorted all-or-nothing acquisition.
@@ -19,7 +19,7 @@ All notable changes to the `pore` engine crate are documented here.
 - File index with update and search: a modified file replaces its document, a vanished file
   is removed, caps on files, bytes, lines, output and time, plain-text snippets, line
   positions, and an `ext` aggregation with numeric counts.
-- Query parsing: a byte cap and a cap on `(` characters, and a `bad_argument` with a hint for a
+- Query parsing: a byte cap, a cap on `(` characters and a cap of 4 regexes (counted on Tantivy's grammar before any is compiled), and a `bad_argument` with a hint for a
   query that does not parse.
 - jq in a child process: an allow-listed function set without `env`, `localtime` and
   `strflocaltime`, caps on outputs, bytes and lines, a timeout, kill, and containment of
@@ -51,6 +51,11 @@ All notable changes to the `pore` engine crate are documented here.
   every call was `jq_failed`); removing a lock file through a shared guard no longer breaks
   exclusion for the other shared holders; `clear` and `evict` no longer leave the lock file of a
   cache that is gone, and `evict` stops counting a vanished cache against the budget.
+- Fixes found in the AGY-CAPSTONE (round 5): a whitelist line in an ignore file (`!.env`,
+  `!.hidden/`) no longer brings a hidden file into the index (the walker refuses names that
+  start with `.`, and the Windows hidden attribute, itself); `.ignore` files are not read, because
+  a `.ignore` whitelist overrode `.gitignore`; a query holds at most 4 regexes (owner ruling);
+  a test of the incremental mtime rule now asserts the update reports.
 
 ### Changed
 

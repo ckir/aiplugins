@@ -11,7 +11,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pore::visibility::{ensure_visible, has_vcs_marker_at_or_above, walker, GlobFilter};
+use pore::visibility::{
+    ensure_visible, has_vcs_marker_at_or_above, narrowed_walker, walker, GlobFilter,
+};
 use pore::Code;
 use tempfile::TempDir;
 
@@ -70,9 +72,10 @@ fn glob_exclude_prunes_a_directory() {
     let f = GlobFilter::new(dir.path(), &globs(&["!vendor/"])).unwrap();
     assert!(!f.passes(&dir.path().join("vendor"), true));
     let mut seen = Vec::new();
-    let walk = walker(dir.path(), 1)
-        .filter_entry(move |e| f.passes(e.path(), e.file_type().is_some_and(|t| t.is_dir())))
-        .build();
+    let walk = narrowed_walker(dir.path(), 1, move |e| {
+        f.passes(e.path(), e.file_type().is_some_and(|t| t.is_dir()))
+    })
+    .build();
     for entry in walk {
         let entry = entry.unwrap();
         if entry.file_type().is_some_and(|t| t.is_file()) {
@@ -100,9 +103,10 @@ fn glob_dot_env_does_not_reinclude_a_hidden_file() {
     write(dir.path(), "ok.txt", "ok");
     let f = GlobFilter::new(dir.path(), &globs(&[".env"])).unwrap();
     let mut seen = Vec::new();
-    let walk = walker(dir.path(), 1)
-        .filter_entry(move |e| f.passes(e.path(), e.file_type().is_some_and(|t| t.is_dir())))
-        .build();
+    let walk = narrowed_walker(dir.path(), 1, move |e| {
+        f.passes(e.path(), e.file_type().is_some_and(|t| t.is_dir()))
+    })
+    .build();
     for entry in walk {
         let entry = entry.unwrap();
         if entry.file_type().is_some_and(|t| t.is_file()) {
@@ -298,4 +302,42 @@ fn relative_root_does_not_stat_the_cwd_as_an_ancestor() {
         has_vcs_marker_at_or_above(&rel),
         has_vcs_marker_at_or_above(&canonical)
     );
+}
+
+/// Capstone r5, BS-1: an ignore file in the tree can whitelist a hidden or an
+/// ignored file (`!.env`, `!secret.txt`), and `ignore` then yields it. The
+/// walker must not.
+#[test]
+fn whitelist_lines_do_not_reinclude_hidden_or_ignored_files() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    write(root, "ok.txt", "x");
+    write(root, ".env", "SECRET=1");
+    write(root, "secret.txt", "s");
+    write(root, "sub/.hidden/key.txt", "k");
+    write(root, ".gitignore", "secret.txt\n!.env\n!.hidden/\n");
+    write(root, ".ignore", "!secret.txt\n!.env\n");
+    assert_eq!(walked(root), vec!["ok.txt"]);
+}
+
+/// `.ignore` is not read at all: it neither whitelists nor excludes (capstone r5,
+/// BS-1, owner ruling).
+#[test]
+fn ignore_files_are_not_read() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    write(root, "ok.txt", "x");
+    write(root, "excluded-by-dot-ignore.txt", "y");
+    write(root, ".ignore", "excluded-by-dot-ignore.txt\n");
+    assert_eq!(walked(root), vec!["excluded-by-dot-ignore.txt", "ok.txt"]);
+}
+
+#[test]
+fn ensure_visible_refuses_a_hidden_file_that_an_ignore_file_whitelists() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    write(&root, ".env", "SECRET=1");
+    write(&root, ".gitignore", "!.env\n");
+    let err = ensure_visible(&root, &root.join(".env")).unwrap_err();
+    assert_eq!(err.code, Code::BadArgument);
 }

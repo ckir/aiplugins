@@ -11,6 +11,7 @@
 use std::path::Path;
 
 use tantivy::query::{Query, QueryParser};
+use tantivy::query_grammar::{parse_query as parse_grammar, UserInputAst, UserInputLeaf};
 
 use crate::common::{create_index, OpenMode};
 use crate::error::{Code, PoreError, Result};
@@ -26,6 +27,46 @@ pub const MAX_QUERY_BYTES: usize = 4096;
 /// recurses in its grammar: `[` and `{` delimit flat ranges and sets, which a
 /// 18-deep probe parsed in microseconds.
 pub const MAX_QUERY_PARENS: usize = 8;
+
+/// The most regular expressions (`field:/re/`) accepted in a query. Tantivy compiles
+/// every regex of a query on the calling thread before any deadline applies, and
+/// keeps going after one fails: a regex that does not compile costs about 0.45 s
+/// and a query of 4096 bytes holds about 195 of them (10 took 4.5 s in a release
+/// build; the same query of 190 regexes that do compile peaked at about 810 MiB).
+/// Tantivy has no size limit to set (`tantivy-fst` fixes it at 10 MiB and 1000
+/// states), so the count is bounded instead: 4 regexes cost at most about 4 s and
+/// 25 MiB.
+pub const MAX_QUERY_REGEXES: usize = 4;
+
+/// The number of regex leaves in `ast`, whatever clause or boost they sit in.
+fn count_regexes(ast: &UserInputAst) -> usize {
+    match ast {
+        UserInputAst::Clause(clauses) => clauses.iter().map(|(_, c)| count_regexes(c)).sum(),
+        UserInputAst::Boost(inner, _) => count_regexes(inner),
+        UserInputAst::Leaf(leaf) => usize::from(matches!(**leaf, UserInputLeaf::Regex { .. })),
+    }
+}
+
+/// Rejects a query that holds more than [`MAX_QUERY_REGEXES`] regexes, before
+/// Tantivy compiles any. The grammar is Tantivy's own, so the count cannot
+/// disagree with what the query parser compiles, and it sees inside boosted
+/// groups. A query the grammar cannot parse passes here: the query parser reports
+/// it with the hint.
+fn check_regexes(text: &str) -> Result<()> {
+    let Ok(ast) = parse_grammar(text) else {
+        return Ok(());
+    };
+    if count_regexes(&ast) > MAX_QUERY_REGEXES {
+        return Err(PoreError::new(
+            Code::BadArgument,
+            format!(
+                "query has more than {MAX_QUERY_REGEXES} regular expressions; combine them \
+                 with `|` in one regex or split the search"
+            ),
+        ));
+    }
+    Ok(())
+}
 
 /// Rejects a query that is too long or has too many `(`, without echoing the
 /// query.
@@ -65,7 +106,8 @@ fn check_limits(text: &str) -> Result<()> {
 ///
 /// # Errors
 /// `Code::BadArgument` for a blank query, for one longer than
-/// [`MAX_QUERY_BYTES`] or with more than [`MAX_QUERY_PARENS`] `(`, for a query Tantivy cannot parse (the
+/// [`MAX_QUERY_BYTES`], with more than [`MAX_QUERY_PARENS`] `(` or with more than
+/// [`MAX_QUERY_REGEXES`] regexes, for a query Tantivy cannot parse (the
 /// message repeats the query and explains the `:` and quoting rules) and for an
 /// unknown field. `Code::Internal` if the throwaway index cannot be built.
 pub fn parse_file_query(language: &LanguageRef, text: &str) -> Result<Box<dyn Query>> {
@@ -76,6 +118,7 @@ pub fn parse_file_query(language: &LanguageRef, text: &str) -> Result<Box<dyn Qu
         ));
     }
     check_limits(text)?;
+    check_regexes(text)?;
     let options = FileIndexOptions {
         language: *language,
         glob: Vec::new(),

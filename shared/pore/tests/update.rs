@@ -396,19 +396,27 @@ fn unreadable_entries_do_not_fail_the_update() {
     assert_eq!(paths(&index, "needle"), ["ok.txt"]);
 }
 
+/// A file whose mtime equals the last update is indexed once and then skipped; a
+/// file whose mtime is in the future is indexed again at every update until the
+/// clock reaches it (the incremental test is `modified <= last_update`; capstone
+/// r5, MG-1: changing it to `<` left this test green because the reports were
+/// discarded).
 #[test]
-fn future_and_equal_mtimes_index_once() {
+fn equal_mtimes_index_once_and_future_mtimes_index_every_time() {
     let fx = fixture(&[
         ("future.txt", "needle future"),
         ("equal.txt", "needle equal"),
     ]);
     set_mtime(&fx.root.join("future.txt"), later(3600));
     let mut index = fx.open();
-    update_index(&mut index);
+    let first = update_index(&mut index);
+    assert_eq!(first.indexed, 2, "{first:?}");
     let last = index.last_update();
     set_mtime(&fx.root.join("equal.txt"), last.into());
-    update_index(&mut index);
-    update_index(&mut index);
+    let second = update_index(&mut index);
+    assert_eq!(second.indexed, 1, "only future.txt: {second:?}");
+    let third = update_index(&mut index);
+    assert_eq!(third.indexed, 1, "only future.txt: {third:?}");
     assert_eq!(paths(&index, "future"), ["future.txt"]);
     assert_eq!(paths(&index, "equal"), ["equal.txt"]);
     assert_eq!(paths(&index, "needle"), ["equal.txt", "future.txt"]);
@@ -1047,4 +1055,19 @@ fn file_arriving_with_an_old_mtime_is_indexed() {
     update_with(&mut index, false).unwrap();
     assert_eq!(paths(&index, "arrivedtoken"), ["copy.txt"]);
     assert_eq!(paths(&index, "first"), ["first.txt"]);
+}
+
+/// Capstone r5, BS-1: a whitelist line in an ignore file must not bring a hidden
+/// file or directory into the index.
+#[test]
+fn a_whitelist_line_does_not_index_hidden_files() {
+    let fx = fixture(&[
+        ("ok.txt", "needle ok"),
+        (".env", "needle secret"),
+        (".hidden/key.txt", "needle key"),
+        (".gitignore", "!.env\n!.hidden/\n"),
+    ]);
+    let mut index = fx.open();
+    update_index(&mut index);
+    assert_eq!(paths(&index, "needle"), ["ok.txt"]);
 }

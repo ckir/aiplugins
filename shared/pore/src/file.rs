@@ -675,15 +675,15 @@ impl FileIndex {
         writer: &IndexWriter<PoreFileEntry>,
         indexed_paths: &HashSet<String>,
     ) -> Result<(HashSet<String>, UpdateReport)> {
-        let mut builder = visibility::walker(walk_dir, self.limits.walk_threads);
-        builder.filter_entry(move |entry| {
-            // The walk root is never filtered.
-            entry.depth() == 0
-                || filter.passes(
-                    entry.path(),
-                    entry.file_type().is_some_and(|ft| ft.is_dir()),
-                )
-        });
+        let builder =
+            visibility::narrowed_walker(walk_dir, self.limits.walk_threads, move |entry| {
+                // The walk root is never filtered.
+                entry.depth() == 0
+                    || filter.passes(
+                        entry.path(),
+                        entry.file_type().is_some_and(|ft| ft.is_dir()),
+                    )
+            });
         let live: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
         let first_error: Mutex<Option<PoreError>> = Mutex::new(None);
         let stop = AtomicBool::new(false);

@@ -180,3 +180,59 @@ fn parsed_query_stems_like_the_index() {
     assert_eq!(hits.len(), 1);
     assert!(hits[0].path.to_string_lossy().ends_with("a.txt"));
 }
+
+/// Capstone r5 (owner ruling V1): at most `MAX_QUERY_REGEXES` regexes, counted by
+/// Tantivy's own grammar, so a boosted group is seen and a slash in a phrase is not
+/// a regex.
+#[test]
+fn at_most_four_regexes_are_accepted() {
+    let four = "ext:/a/ ext:/b/ contents:/c.*/ filepath:/d/";
+    assert!(parse_file_query(&LanguageRef::English, four).is_ok());
+    let five = format!("{four} ext:/e/");
+    let err = bad(&five);
+    assert_eq!(err.code, Code::BadArgument);
+    assert!(err.message.contains("regular expressions"), "{err}");
+    assert!(
+        !err.message.contains("ext:/e/"),
+        "the query is not echoed: {err}"
+    );
+}
+
+#[test]
+fn regexes_inside_a_boosted_group_are_counted() {
+    let err = bad("(ext:/a/ ext:/b/ ext:/c/)^2 ext:/d/ ext:/e/");
+    assert!(err.message.contains("regular expressions"), "{err}");
+}
+
+#[test]
+fn slashes_in_phrases_and_terms_are_not_regexes() {
+    for text in [
+        "\"src/a/b/c/d/e/f/g/h\"",
+        "\"a/b\" \"c/d\" \"e/f\" \"g/h\" \"i/j\" \"k/l\"",
+    ] {
+        assert!(
+            parse_file_query(&LanguageRef::English, text).is_ok(),
+            "{text:?}"
+        );
+    }
+}
+
+/// The reason for the cap: regexes that do not compile cost about 0.45 s each in
+/// a release build and Tantivy compiles all of them. A query of that kind is
+/// refused before any is compiled.
+#[test]
+fn many_uncompilable_regexes_are_refused_before_they_are_compiled() {
+    let text: Vec<String> = (0..150)
+        .map(|i| format!("ext:/a{{0,{}}}a{{{}}}/", 900 + i, 900 + i))
+        .collect();
+    let text = text.join(" ");
+    assert!(text.len() <= 4096, "{}", text.len());
+    let start = std::time::Instant::now();
+    let err = bad(&text);
+    assert!(err.message.contains("regular expressions"), "{err}");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(1),
+        "took {:?}",
+        start.elapsed()
+    );
+}

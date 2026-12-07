@@ -8,9 +8,13 @@
 
 //! Walk rules, glob filter and root-chain visibility (spec 6.2).
 //!
-//! What is never indexed or read is decided here: hidden files, ignore-file
-//! matches and symlinks are skipped by the walker, and a glob can only narrow
-//! what the walker yields, never widen it.
+//! What is never indexed or read is decided here: hidden files and git ignore-file
+//! matches are skipped by the walker, and a glob can only narrow what the walker
+//! yields, never widen it. The walker still YIELDS symlinks and special files (it
+//! does not follow links into directories): the indexer keeps regular files only,
+//! through the safe-open, and so must any other caller (capstone r5, finding 2).
+//! `.ignore` files are not read: a whitelist line in one overrides a `.gitignore`
+//! entry (capstone r5, BS-1).
 
 use std::path::Path;
 
@@ -96,29 +100,72 @@ pub fn has_vcs_marker_at_or_above(walk_root: &Path) -> bool {
         .any(|dir| dir.join(".git").metadata().is_ok() || dir.join(".jj").exists())
 }
 
+/// Whether `entry` is a hidden entry below the walk root (a name that starts
+/// with `.`). The walker refuses such an entry itself: `hidden(true)` alone is
+/// overridden by a whitelist line in an ignore file (`!.env` in a `.gitignore` made
+/// `ignore` yield `.env`, capstone r5 BS-1), and a file in the tree can carry that
+/// line. The walk root itself is never hidden for this purpose.
+fn is_hidden_entry(entry: &ignore::DirEntry) -> bool {
+    entry.depth() > 0
+        && (entry.file_name().as_encoded_bytes().first() == Some(&b'.')
+            || has_hidden_attribute(entry))
+}
+
+/// The Windows hidden attribute, which `ignore` also treats as hidden
+/// (`ignore-0.4.34 src/pathutil.rs:62-76`) and which a whitelist line overrides
+/// just like a leading dot. Compile-checked only on this machine.
+#[cfg(windows)]
+fn has_hidden_attribute(entry: &ignore::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    entry
+        .metadata()
+        .is_ok_and(|m| m.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0)
+}
+
+#[cfg(not(windows))]
+fn has_hidden_attribute(_entry: &ignore::DirEntry) -> bool {
+    false
+}
+
 /// The walker every indexing and listing walk uses (decision 9). Hidden
 /// files, ignore files (including parents') and symlinks are skipped. With a
 /// VCS marker at or above the root, git rules are scoped to the repository
 /// (`require_git(true)`, `dir.rs:590`); without one, ignore files still apply
-/// (`require_git(false)`). No `overrides` and no `filter_entry` are installed:
-/// the glob filter is applied by the caller, so it can only narrow.
+/// (`require_git(false)`). No `overrides` are installed. The one `filter_entry` is
+/// the hidden-name refusal; a caller that narrows further (the glob filter) uses
+/// [`narrowed_walker`], never `filter_entry` on this builder, which would replace
+/// the refusal.
 pub fn walker(walk_root: &Path, threads: usize) -> WalkBuilder {
+    narrowed_walker(walk_root, threads, |_| true)
+}
+
+/// [`walker`] whose entries must also pass `keep`, which can only narrow the set.
+pub fn narrowed_walker(
+    walk_root: &Path,
+    threads: usize,
+    keep: impl Fn(&ignore::DirEntry) -> bool + Send + Sync + 'static,
+) -> WalkBuilder {
     let mut builder = WalkBuilder::new(walk_root);
     builder
         .hidden(true)
-        .ignore(true)
+        // A `.ignore` whitelist line (`!secret.txt`) overrides `.gitignore`, so a file
+        // in an untrusted tree could bring a gitignored file into the index.
+        .ignore(false)
         .git_global(true)
         .git_ignore(true)
         .git_exclude(true)
         .parents(true)
         .require_git(has_vcs_marker_at_or_above(walk_root))
         .follow_links(false)
-        .threads(threads);
+        .threads(threads)
+        .filter_entry(move |entry| !is_hidden_entry(entry) && keep(entry));
     builder
 }
 
 /// Require that `target` is visible to the same walker rules as the walk
-/// from `selected_root`: every directory on the chain and the target itself
+/// from `selected_root` (a symlink or special file passes too: the caller opens
+/// through the safe-open): every directory on the chain and the target itself
 /// must be yielded. The root itself is never filtered (`walk.rs:1150-1152`),
 /// so `target == selected_root` is `Ok`.
 pub fn ensure_visible(selected_root: &Path, target: &Path) -> Result<()> {
@@ -126,9 +173,10 @@ pub fn ensure_visible(selected_root: &Path, target: &Path) -> Result<()> {
         return Ok(());
     }
     let chain_target = target.to_path_buf();
-    let walk = walker(selected_root, 1)
-        .filter_entry(move |entry| chain_target.starts_with(entry.path()))
-        .build();
+    let walk = narrowed_walker(selected_root, 1, move |entry| {
+        chain_target.starts_with(entry.path())
+    })
+    .build();
     for entry in walk.flatten() {
         if entry.path() == target {
             return Ok(());

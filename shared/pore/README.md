@@ -13,7 +13,7 @@ This crate is a library. It has no front: the MCP servers that use it are later 
 |---|---|
 | `roots` | Effective roots (`PORE_DIR`, client roots, working directory) and `dir` selection |
 | `safe_open` | The beneath-root open that every file read goes through |
-| `visibility` | Walk rules (hidden, ignore files, symlinks), glob filter, root-chain check |
+| `visibility` | Walk rules (hidden, git ignore files, symlinks), glob filter, root-chain check |
 | `lock` | Shared and exclusive file locks with a deadline |
 | `layout`, `cache` | Where caches, collections and locks live; cache creation, rebuild, eviction, sweep and removal |
 | `file`, `common`, `language`, `location` | The file index (update and search), index infrastructure, stemmer languages, line positions |
@@ -63,7 +63,7 @@ section 14).
 | jq line bytes, filter bytes, input bytes | 65 536, 4096, 1 048 576 |
 | jq memory (Linux only) | 536 870 912 bytes |
 | jq timeout | 5 s |
-| Query bytes, `(` characters | 4096, 8 |
+| Query bytes, `(` characters, regexes | 4096, 8, 4 |
 | Glob patterns, bytes per pattern | 32, 512 |
 
 ## Platforms
@@ -84,7 +84,7 @@ macOS.
   entirely filtered out by vanished files while more matches exist. The threshold cannot
   cause it: scores are sorted, so once a candidate is at or below the threshold every later
   one is too.
-- A FIFO named `.gitignore`, `.ignore` or `.git` planted in the tree blocks the `ignore`
+- A FIFO named `.gitignore` or `.git` planted in the tree blocks the `ignore`
   crate's open of it, outside the safe-open and the deadline check, while the exclusive cache
   lock is held; every other call on that cache then returns `busy`. PR 2 must bound it with
   a timeout.
