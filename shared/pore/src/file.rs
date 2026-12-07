@@ -14,28 +14,38 @@
 //! - [`FileHit`], [`SearchOutput`] and [`Line`] — search result structures.
 
 use crate::common::create_index;
+use crate::common::write_atomic;
 use crate::common::IndexMetadata;
 use crate::common::MetadataConfig;
 use crate::common::OpenMode;
+use crate::common::METADATA_FILE;
 use crate::error::{Code, PoreError, Result};
 use crate::language::LanguageRef;
 use crate::limits::Limits;
 use crate::location;
 use crate::location::DocResult;
 use crate::safe_open;
+use crate::visibility;
 
 use chrono::DateTime;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fmt::Display;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
-use tantivy::query::Query;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::Instant;
+use tantivy::collector::DocSetCollector;
+use tantivy::directory::error::LockError;
+use tantivy::merge_policy::NoMergePolicy;
+use tantivy::query::{AllQuery, Query};
 use tantivy::snippet::{collapse_overlapped_ranges, Snippet};
-use tantivy::ReloadPolicy;
+use tantivy::{IndexWriter, ReloadPolicy, TantivyError, Term};
 
 use tantivy::Index;
 
@@ -93,8 +103,10 @@ impl Document for PoreFileEntry {
 #[derive(Debug, Clone)]
 pub struct FileIndex {
     meta: FileMetadata,
-    // reason: the update phase (Task 8b) writes the metadata file there; nothing reads it yet
-    #[allow(dead_code)]
+    /// Whether `pore_meta.json` of this configuration existed when the index was
+    /// opened, or has been written since; an update that changes nothing writes
+    /// nothing only when it did.
+    meta_persisted: bool,
     cache_dir: Option<PathBuf>,
     root: PathBuf,
     /// `dir` relative to `root`; empty when they are the same directory.
@@ -291,6 +303,88 @@ fn plain_snippet(snippet: &Snippet) -> String {
     out
 }
 
+/// How [`FileIndex::update`] ends a writer it abandons. Only `Spec` is the
+/// engine's behaviour; the two controls exist so a test can prove that its probe
+/// sees what `Spec` prevents.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CancelStyle {
+    /// `NoMergePolicy`, then `wait_merging_threads` on the same uncommitted writer.
+    #[default]
+    Spec,
+    /// Control: no merge policy change, then `wait_merging_threads`.
+    NoPolicyControl,
+    /// Control: `rollback`, then `wait_merging_threads` on the replaced writer.
+    RollbackControl,
+}
+
+/// What [`FileIndex::update`] needs from its caller.
+pub struct UpdateControl<'a> {
+    /// Re-index every file regardless of its modification time.
+    pub rebuild: bool,
+    /// The update fails with `Code::Timeout` once this instant has passed.
+    pub deadline: Instant,
+    /// The update fails with `Code::Timeout` once this flag is set.
+    pub cancel: &'a AtomicBool,
+    /// Called with the running count of files before each file is handled, from
+    /// the walker threads. Test support.
+    #[doc(hidden)]
+    pub on_file: Option<&'a (dyn Fn(usize) + Sync)>,
+    /// How an abandoned writer is ended. Test support.
+    #[doc(hidden)]
+    pub cancel_style: CancelStyle,
+}
+
+/// The outcome of [`FileIndex::update`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UpdateReport {
+    /// Regular files the walk yielded (after hidden, ignore and glob rules).
+    pub files_seen: usize,
+    /// Documents added or replaced.
+    pub indexed: usize,
+    /// Documents deleted because their file is gone, refused or unreadable as text.
+    pub removed: usize,
+    /// Entries not indexed: refused by the safe-open, not valid UTF-8, unreadable
+    /// or an unreadable directory.
+    pub skipped: usize,
+}
+
+/// `Timeout` when the cancel flag is set or the deadline has passed.
+fn interruption(ctl: &UpdateControl) -> Option<PoreError> {
+    if ctl.cancel.load(Ordering::Acquire) {
+        Some(PoreError::new(Code::Timeout, "the update was cancelled"))
+    } else if Instant::now() >= ctl.deadline {
+        Some(PoreError::new(
+            Code::Timeout,
+            "the update ran past its deadline",
+        ))
+    } else {
+        None
+    }
+}
+
+/// Ends a writer that will not be committed, the one teardown of every
+/// uncommitted exit (spec 6.6).
+///
+/// Segments this writer already flushed have scheduled merges that a plain drop
+/// would leave running (`index_writer.rs:807-815`), and ending the writer makes
+/// each worker flush its buffered segment and schedule that too. `NoMergePolicy`
+/// first stops any further merge; `wait_merging_threads` then joins the workers
+/// and the merge threads of this same writer. The control styles exist for the
+/// cancel probe only.
+fn abandon(mut writer: IndexWriter<PoreFileEntry>, style: CancelStyle) {
+    match style {
+        CancelStyle::Spec => writer.set_merge_policy(Box::new(NoMergePolicy)),
+        CancelStyle::NoPolicyControl => {}
+        CancelStyle::RollbackControl => {
+            // reason: the control arm only has to leave the old merges running; a failed rollback changes nothing the probe measures
+            let _ = writer.rollback();
+        }
+    }
+    // reason: the caller returns the error that made it abandon the writer; a second failure while joining adds nothing to report
+    let _ = writer.wait_merging_threads();
+}
+
 impl FileIndex {
     /// Returns a reference to the underlying Tantivy index.
     #[must_use]
@@ -422,6 +516,7 @@ impl FileIndex {
             true,
             mode,
         )?;
+        let meta_persisted = meta_opt.is_some();
         let meta = match (meta_opt, mode) {
             (Some(meta), _) => meta,
             (None, OpenMode::ExistingOnly) => {
@@ -455,6 +550,7 @@ impl FileIndex {
         };
         Ok(Self {
             index,
+            meta_persisted,
             cache_dir,
             root: root.to_path_buf(),
             dir_rel,
@@ -467,40 +563,269 @@ impl FileIndex {
         })
     }
 
-    /// Adds `(path relative to dir, contents)` documents directly and commits.
+    /// Brings the index in line with the tree below `dir`.
     ///
-    /// Test support only, so the search side can be exercised before the update
-    /// phase exists; it reads no file.
+    /// Walks with [`visibility::walker`] and the glob filter of the
+    /// configuration, opens every regular file through the safe-open
+    /// ([`safe_open::open_regular`]) and reads it as UTF-8 (a file that cannot
+    /// be read as text is skipped). A file modified after the last update, or
+    /// every file with `rebuild`, replaces its document (one writer, one commit).
+    /// Afterwards the document of every indexed path that was not seen, or was
+    /// refused by the safe-open, or could not be read as text, is deleted.
     ///
-    /// # Panics
-    /// Panics if the index cannot be written.
-    #[doc(hidden)]
-    pub fn index_files_for_test(&mut self, files: &[(&str, &str)]) {
-        let mut writer = self
+    /// The time taken before the walk becomes `last_update`, so a file edited
+    /// during the walk is picked up by the next update. An update that finds
+    /// nothing to index and nothing to remove, on an index whose metadata file
+    /// exists, commits and writes nothing.
+    ///
+    /// Every exit that leaves the writer uncommitted (cancel, deadline, the
+    /// file-count cap, an I/O error) first sets `NoMergePolicy` on the writer
+    /// and then ends it with `wait_merging_threads`; `rollback` is never used
+    /// (spec 6.6). A caller that gets `Code::Timeout` for a file cache purges
+    /// the cache directory afterwards.
+    ///
+    /// # Errors
+    /// `Code::Busy` when another Tantivy writer holds the index, `Code::Timeout`
+    /// when the deadline passed or the cancel flag was set, `Code::TooLarge` when
+    /// the walk found more than `max_files` files, `Code::Internal` otherwise.
+    pub fn update(&mut self, ctl: &UpdateControl) -> Result<UpdateReport> {
+        let walk_dir = self.root.join(&self.dir_rel);
+        let filter = visibility::GlobFilter::new(&walk_dir, &self.meta.config.glob)?;
+        let mut writer: IndexWriter<PoreFileEntry> = self
             .index
-            .writer_with_num_threads::<PoreFileEntry>(1, 15_000_000)
-            .expect("a writer for the test index");
-        let modified = Utc::now().timestamp_millis().cast_unsigned();
-        for (rel, contents) in files {
-            let ext = Path::new(rel)
-                .extension()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            let doc = PoreFileEntry {
-                filepath_field: self.filepath,
-                filepath_value: OwnedValue::Str((*rel).to_string()),
-                contents_field: self.contents,
-                contents_value: OwnedValue::Str((*contents).to_string()),
-                modified_field: self.modified,
-                modified_value: OwnedValue::U64(modified),
-                ext_field: self.ext,
-                ext_value: OwnedValue::Str(ext),
-            };
-            writer.add_document(doc).expect("add a test document");
+            .writer(self.limits.writer_bytes)
+            .map_err(|e| match e {
+                TantivyError::LockFailure(LockError::LockBusy, _) => PoreError::new(
+                    Code::Busy,
+                    "another process is writing to this index (its Tantivy writer lock is held)",
+                ),
+                other => internal(other),
+            })?;
+        let style = ctl.cancel_style;
+        // Taken before the walk: a file edited during the walk has a later mtime
+        // than this and is picked up by the next update.
+        let started = Utc::now();
+
+        let outcome = self.walk_and_write(ctl, &walk_dir, filter, &writer);
+        let (live, mut report) = match outcome {
+            Ok(done) => done,
+            Err(e) => {
+                abandon(writer, style);
+                return Err(e);
+            }
+        };
+
+        let removed = match self.remove_stale(&writer, &live) {
+            Ok(removed) => removed,
+            Err(e) => {
+                abandon(writer, style);
+                return Err(e);
+            }
+        };
+        report.removed = removed;
+        if let Some(e) = interruption(ctl) {
+            abandon(writer, style);
+            return Err(e);
         }
-        writer.commit().expect("commit the test documents");
-        writer.wait_merging_threads().expect("end the test writer");
+
+        if report.indexed == 0 && report.removed == 0 && !ctl.rebuild && self.meta_persisted {
+            // Nothing changed: leave the cache byte-identical.
+            return writer
+                .wait_merging_threads()
+                .map(|()| report)
+                .map_err(internal);
+        }
+        if let Err(e) = writer.commit() {
+            abandon(writer, style);
+            return Err(internal(e));
+        }
+        if let Err(e) = writer.wait_merging_threads() {
+            return Err(internal(e));
+        }
+        let mut meta = self.meta.clone();
+        meta.last_update = started;
+        if let Some(dir) = &self.cache_dir {
+            let json = serde_json::to_vec(&meta).map_err(internal)?;
+            let path = dir.join(METADATA_FILE);
+            write_atomic(&path, &json).map_err(|e| io_error(&e, &path))?;
+            self.meta_persisted = true;
+        }
+        self.meta = meta;
+        Ok(report)
+    }
+
+    /// The parallel walk of [`FileIndex::update`]: adds the documents of the
+    /// files that changed and returns the set of paths that are live (open and
+    /// readable as text, or unchanged) together with the counts so far.
+    fn walk_and_write(
+        &self,
+        ctl: &UpdateControl,
+        walk_dir: &Path,
+        filter: visibility::GlobFilter,
+        writer: &IndexWriter<PoreFileEntry>,
+    ) -> Result<(HashSet<String>, UpdateReport)> {
+        let mut builder = visibility::walker(walk_dir, self.limits.walk_threads);
+        builder.filter_entry(move |entry| {
+            // The walk root is never filtered.
+            entry.depth() == 0
+                || filter.passes(
+                    entry.path(),
+                    entry.file_type().is_some_and(|ft| ft.is_dir()),
+                )
+        });
+        let live: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+        let first_error: Mutex<Option<PoreError>> = Mutex::new(None);
+        let stop = AtomicBool::new(false);
+        let files_seen = AtomicUsize::new(0);
+        let indexed = AtomicUsize::new(0);
+        let skipped = AtomicUsize::new(0);
+        let fail = |e: PoreError| {
+            if let Ok(mut slot) = first_error.lock() {
+                slot.get_or_insert(e);
+            }
+            stop.store(true, Ordering::Release);
+        };
+        let last_update = self.meta.last_update;
+        let max_files = self.limits.max_files;
+        let max_bytes = self.limits.max_file_bytes;
+
+        builder.build_parallel().run(|| {
+            Box::new(|result| {
+                use ignore::WalkState;
+                if stop.load(Ordering::Acquire) {
+                    return WalkState::Quit;
+                }
+                let Ok(entry) = result else {
+                    // An unreadable directory or entry: skipped, not an error.
+                    skipped.fetch_add(1, Ordering::Relaxed);
+                    return WalkState::Continue;
+                };
+                if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+                    return WalkState::Continue;
+                }
+                if let Some(e) = interruption(ctl) {
+                    fail(e);
+                    return WalkState::Quit;
+                }
+                let count = files_seen.fetch_add(1, Ordering::AcqRel) + 1;
+                if let Some(on_file) = ctl.on_file {
+                    on_file(count);
+                }
+                if count > max_files {
+                    fail(PoreError::new(
+                        Code::TooLarge,
+                        format!("the tree has more than {max_files} files"),
+                    ));
+                    return WalkState::Quit;
+                }
+                let Ok(rel_to_dir) = entry.path().strip_prefix(walk_dir) else {
+                    skipped.fetch_add(1, Ordering::Relaxed);
+                    return WalkState::Continue;
+                };
+                let Some(stored) = rel_to_dir.to_str() else {
+                    // A name that is not UTF-8 cannot be stored or opened again.
+                    skipped.fetch_add(1, Ordering::Relaxed);
+                    return WalkState::Continue;
+                };
+                let rel_to_root = self.dir_rel.join(rel_to_dir);
+                let Ok(safe) = safe_open::open_regular(&self.root, &rel_to_root, max_bytes) else {
+                    // Refused: treated as gone, so it stays out of the live set.
+                    skipped.fetch_add(1, Ordering::Relaxed);
+                    return WalkState::Continue;
+                };
+                let Ok(modified) = safe.file.metadata().and_then(|m| m.modified()) else {
+                    skipped.fetch_add(1, Ordering::Relaxed);
+                    return WalkState::Continue;
+                };
+                let modified: DateTime<Utc> = modified.into();
+                if !ctl.rebuild && modified <= last_update {
+                    if let Ok(mut set) = live.lock() {
+                        set.insert(stored.to_string());
+                    }
+                    return WalkState::Continue;
+                }
+                let mut bytes = Vec::new();
+                let read = safe
+                    .file
+                    .take(max_bytes.saturating_add(1))
+                    .read_to_end(&mut bytes);
+                let text = match (read, u64::try_from(bytes.len())) {
+                    (Ok(_), Ok(len)) if len <= max_bytes => String::from_utf8(bytes).ok(),
+                    _ => None,
+                };
+                let Some(text) = text else {
+                    skipped.fetch_add(1, Ordering::Relaxed);
+                    return WalkState::Continue;
+                };
+                let ext = rel_to_dir
+                    .extension()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let doc = PoreFileEntry {
+                    filepath_field: self.filepath,
+                    filepath_value: OwnedValue::Str(stored.to_string()),
+                    contents_field: self.contents,
+                    contents_value: OwnedValue::Str(text),
+                    modified_field: self.modified,
+                    modified_value: OwnedValue::U64(
+                        u64::try_from(modified.timestamp_millis()).unwrap_or(0),
+                    ),
+                    ext_field: self.ext,
+                    ext_value: OwnedValue::Str(ext),
+                };
+                writer.delete_term(Term::from_field_text(self.filepath, stored));
+                if let Err(e) = writer.add_document(doc) {
+                    fail(internal(e));
+                    return WalkState::Quit;
+                }
+                indexed.fetch_add(1, Ordering::Relaxed);
+                if let Ok(mut set) = live.lock() {
+                    set.insert(stored.to_string());
+                }
+                WalkState::Continue
+            })
+        });
+
+        if let Some(e) = first_error.into_inner().map_err(internal)? {
+            return Err(e);
+        }
+        let live = live.into_inner().map_err(internal)?;
+        Ok((
+            live,
+            UpdateReport {
+                files_seen: files_seen.load(Ordering::Acquire),
+                indexed: indexed.load(Ordering::Acquire),
+                removed: 0,
+                skipped: skipped.load(Ordering::Acquire),
+            },
+        ))
+    }
+
+    /// Deletes the document of every indexed path that is not in `live` and
+    /// returns how many there were.
+    fn remove_stale(
+        &self,
+        writer: &IndexWriter<PoreFileEntry>,
+        live: &HashSet<String>,
+    ) -> Result<usize> {
+        let searcher = self.manual_reader()?.searcher();
+        let addresses = searcher
+            .search(&AllQuery, &DocSetCollector)
+            .map_err(internal)?;
+        let mut stale: HashSet<String> = HashSet::new();
+        for address in addresses {
+            let doc: tantivy::TantivyDocument = searcher.doc(address).map_err(internal)?;
+            if let Some(path) = doc.get_first(self.filepath).and_then(|v| v.as_str()) {
+                if !live.contains(path) {
+                    stale.insert(path.to_string());
+                }
+            }
+        }
+        for path in &stale {
+            writer.delete_term(Term::from_field_text(self.filepath, path));
+        }
+        Ok(stale.len())
     }
 
     /// Groups the documents matching `query` into buckets by file extension.

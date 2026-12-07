@@ -529,7 +529,7 @@ fn search_in_a_subdirectory_keeps_root_relative_paths() {
         &Limits::default(),
     )
     .unwrap();
-    index.index_files_for_test(&[("x.txt", "hello sub")]);
+    update_index(&mut index);
 
     let stored = {
         let searcher = index.index().reader().unwrap().searcher();
@@ -693,8 +693,11 @@ fn cache_with_docs(tmp: &tempfile::TempDir) -> (PathBuf, PathBuf) {
         &Limits::default(),
     )
     .unwrap();
-    index.index_files_for_test(&[("a.txt", "hello")]);
+    create_test_files(&root, &[("a.txt", "hello")]);
+    update_index(&mut index);
     drop(index);
+    // The fixture is an index with documents and no metadata file.
+    fs::remove_file(cache.join(pore::common::METADATA_FILE)).unwrap();
     (root, cache)
 }
 

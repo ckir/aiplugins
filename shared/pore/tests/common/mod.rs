@@ -2,10 +2,15 @@
 
 // reason: this helper module is compiled into several integration-test binaries, and each one uses only some of the helpers
 #![allow(dead_code)]
-use pore::file::{FileHit, FileIndex, FileIndexOptions, FileSearchOptions};
+use pore::file::{
+    CancelStyle, FileHit, FileIndex, FileIndexOptions, FileSearchOptions, UpdateControl,
+    UpdateReport,
+};
 use pore::Limits;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
 use tantivy::query::{Query, QueryParser};
 use tempfile::TempDir;
 
@@ -40,10 +45,33 @@ pub fn cache_of(tmp: &TempDir) -> PathBuf {
     tmp.path().join("cache")
 }
 
+/// Runs `FileIndex::update` with a far deadline, no cancel and the spec teardown.
+///
+/// # Errors
+/// Whatever `update` returns.
+pub fn update_with(index: &mut FileIndex, rebuild: bool) -> pore::Result<UpdateReport> {
+    let cancel = AtomicBool::new(false);
+    index.update(&UpdateControl {
+        rebuild,
+        deadline: Instant::now() + Duration::from_secs(120),
+        cancel: &cancel,
+        on_file: None,
+        cancel_style: CancelStyle::Spec,
+    })
+}
+
+/// An incremental update that must succeed.
+///
+/// # Panics
+/// Panics if the update fails.
+pub fn update_index(index: &mut FileIndex) -> UpdateReport {
+    update_with(index, false).unwrap()
+}
+
 /// Create a `FileIndex` for a test directory with the given options and limits.
 ///
-/// The files are written under `<tmp>/src` and added to the index, whose cache is
-/// `<tmp>/cache`.
+/// The files are written under `<tmp>/src` and indexed by one `update`, and the
+/// cache is `<tmp>/cache`.
 ///
 /// # Panics
 /// Panics if the temporary directory or the index cannot be created.
@@ -58,7 +86,7 @@ pub fn create_test_file_index_with_limits(
     create_test_files(&root, files);
     let cache = cache_of(&tmp);
     let mut index = FileIndex::open(&root, &root, Some(&cache), opts, limits).unwrap();
-    index.index_files_for_test(files);
+    update_index(&mut index);
     (tmp, index)
 }
 
