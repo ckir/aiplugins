@@ -162,8 +162,15 @@ fn resolve(path: &Path) -> (PathBuf, bool) {
     let mut exists = true;
     for c in path.components() {
         match c {
-            Component::Prefix(_) | Component::RootDir => {
+            // The prefix (a drive or a UNC share) starts the path; the root
+            // directory that follows it extends the prefix instead of replacing
+            // it. On Unix the root directory is the first component and the
+            // buffer is empty, so the push is the same as an assignment.
+            Component::Prefix(_) => {
                 prefix = PathBuf::from(c.as_os_str());
+            }
+            Component::RootDir => {
+                prefix.push(c.as_os_str());
             }
             Component::CurDir => {}
             Component::ParentDir => {
@@ -187,4 +194,27 @@ fn resolve(path: &Path) -> (PathBuf, bool) {
         }
     }
     (prefix, exists)
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::resolve;
+    use std::path::{Path, PathBuf};
+
+    /// The drive or share is kept; a path on a drive or share that does not
+    /// exist resolves lexically under it (the bug resolved it against the
+    /// current drive).
+    #[test]
+    fn the_prefix_is_kept_when_the_root_directory_follows() {
+        for text in [
+            r"Z:\pore-no-such-dir\sub",
+            r"\\?\Z:\pore-no-such-dir\sub",
+            r"\\pore-no-such-server\share\sub",
+            r"\\?\UNC\pore-no-such-server\share\sub",
+        ] {
+            let (resolved, exists) = resolve(Path::new(text));
+            assert_eq!(resolved, PathBuf::from(text), "{text}");
+            assert!(!exists, "{text}");
+        }
+    }
 }
