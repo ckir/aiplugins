@@ -454,6 +454,10 @@ Tier per task (CLAUDE.md rule 1): Tasks 1, 2, 9 Sonnet; Tasks 0, 3, 4, 5, 6, 7, 
 
 Upstream weak oracles named by spec 9: the delete test at `file_index_integration.rs:202` and `common.rs:357` are replaced by `remove_dir_leaves_nothing_and_removes_the_lock_file` (Task 7), which asserts the directory and the lock file are gone.
 
+## Panel record
+
+This plan was reviewed by an adversarial panel with the agy peer in six rounds (findings per round: 15, 10, 6, 7, 4, 3; reply files under `.clavity/scratch/pore-plan-panel/`, which is not tracked). Every finding was verified against the cited source before it was folded, and several of the peer's suggested fixes were changed because they were wrong or incomplete (the jq runner design, the status filter, the lock-race test). No finding was rejected or stood down, so there is no Stand-downs list. Round 6 was the hard cap; its engine seats found nothing and only dispatch-rule wording remained, which was folded. The panel did not reach a CLEAN round, so there is no GREEN marker; the owner chose to ship the plan to review at the cap (2026-12-07).
+
 ## Exhaustiveness audit (writing-plans self-review)
 
 - **Spec coverage:** each requirement of section 10's PR 1a row has a task: vendor and trim (6, 8a), file index (8a, 8b), safety layer (2 to 5, 7, 8b, 12), jq hardening and helper binary (10, 11), notice files and the license-header script (0, decision 4), tests (every task), the engine-level measurements 1, 2, 5, 6, 7, 8, 10, 11, 12 (13). Section 9 lines for 1b (collections, `orphans`, `pore_doc_*`, `pore_eval`) and for fronts (skill check, MCP end to end, tool descriptions, panic-to-error, `PORE_DIR` through a real server, workspace key) are PR 1b and PR 2 by the PR table; they are not in this plan on purpose.
