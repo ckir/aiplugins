@@ -8,9 +8,13 @@
 
 //! Compilation and streaming evaluation of jq filters on `jaq`.
 //!
-//! The native function set is built from an explicit allow-list of `jaq-std`
-//! names (fail closed): a function that a later `jaq-std` adds is absent until
-//! someone reviews it and lists it. `env` is never listed. The engine never
+//! The function set is the natives of `jaq-core`, the allow-listed natives of
+//! `jaq-std` and the natives of `jaq-json`, plus the jq-level definitions of
+//! all three. The `jaq-std` natives come from an explicit allow-list of names
+//! (fail closed): a function that a later `jaq-std` adds is absent until
+//! someone reviews it and lists it. `env` is never listed. The `jaq-core` and
+//! `jaq-json` natives are not filtered; tests pin their names so that a
+//! version bump that adds one fails until it is reviewed. The engine never
 //! calls `jaq_core::unwrap_valr`, which ends the process on `halt`
 //! (`jaq-core-3.1.2 src/val.rs:39-47`); `halt` is reported as an error.
 
@@ -165,6 +169,9 @@ pub const ALLOWED_STD_FUNCTIONS: &[&str] = &[
 
 /// A compiled jq filter that can be run against JSON values.
 ///
+/// Its function set is the `jaq-core` natives, the allow-listed `jaq-std`
+/// natives and the `jaq-json` natives (see [`function_names`]).
+///
 /// The engine has no time, memory or recursion bound of its own: run it only
 /// inside the capped child process.
 pub struct JqEngine {
@@ -178,11 +185,14 @@ impl std::fmt::Debug for JqEngine {
     }
 }
 
-/// The native functions a filter may call: jaq-core's, plus the allowed `jaq-std` ones.
+/// The native functions a filter may call: jaq-core's, jaq-json's (`length`,
+/// `has`, `contains`, `indices`, `bsearch`, `tojson`, `fromjson`, `tobytes`;
+/// pure value functions, pinned by a test) and the allowed `jaq-std` ones.
 fn native_functions<'a>(
     allow: &'a [&str],
 ) -> impl Iterator<Item = jaq_core::native::Fun<data::JustLut<Val>>> + 'a {
     jaq_core::funs::<data::JustLut<Val>>()
+        .chain(jaq_json::funs::<data::JustLut<Val>>())
         .chain(jaq_std::funs::<data::JustLut<Val>>().filter(move |f| allow.contains(&f.0)))
 }
 
@@ -206,7 +216,9 @@ pub fn compile_with_allow(filter: &str, allow: &[&str]) -> Result<JqEngine, JqEr
         code: filter,
         path: (),
     };
-    let defs = jaq_core::defs().chain(jaq_std::defs());
+    let defs = jaq_core::defs()
+        .chain(jaq_std::defs())
+        .chain(jaq_json::defs());
     let funs = native_functions(allow);
 
     let loader = Loader::new(defs);

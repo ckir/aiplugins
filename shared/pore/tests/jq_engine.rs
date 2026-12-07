@@ -366,3 +366,57 @@ const CORE_NATIVES: &[&str] = &[
     "range",
     "skip",
 ];
+
+#[test]
+fn length_and_json_conversions_work() {
+    let cases: [(&str, Value, Value); 7] = [
+        ("length", json!([1, 2]), json!(2)),
+        ("fromjson", json!("[1]"), json!([1])),
+        ("tojson", json!([1]), json!("[1]")),
+        ("indices(\",\")", json!("a,b"), json!([1])),
+        ("tonumber", json!("3"), json!(3)),
+        (
+            "transpose",
+            json!([[1, 2], [3, 4]]),
+            json!([[1, 3], [2, 4]]),
+        ),
+        ("@json", json!([1, "a"]), json!("[1,\"a\"]")),
+    ];
+    for (filter, input, expected) in cases {
+        let engine = JqEngine::compile(filter)
+            .unwrap_or_else(|e| panic!("`{filter}` must compile with the jaq-json set: {e}"));
+        assert_eq!(run(&engine, input).unwrap(), vec![expected], "{filter}");
+    }
+}
+
+#[test]
+fn jaq_json_natives_are_pinned() {
+    let current: BTreeSet<&str> = jaq_json::funs::<jaq_core::data::JustLut<jaq_json::Val>>()
+        .map(|f| f.0)
+        .collect();
+    let pinned: BTreeSet<&str> = JSON_NATIVES.iter().copied().collect();
+    let added: Vec<&str> = current.difference(&pinned).copied().collect();
+    let removed: Vec<&str> = pinned.difference(&current).copied().collect();
+    assert!(
+        added.is_empty() && removed.is_empty(),
+        "jaq-json's native function set changed: added {added:?}, removed {removed:?}. \
+         jaq-json's natives are not filtered by an allow-list, so review each added one \
+         for I/O, environment, clock, time-zone or process access before accepting it \
+         here; if one is unsafe, filter it out in src/jq/engine.rs."
+    );
+    // Every pinned native is callable through the engine's function set.
+    let names = function_names();
+    for name in JSON_NATIVES {
+        assert!(
+            names.iter().any(|n| n == name),
+            "{name} is missing from function_names()"
+        );
+    }
+}
+
+/// The sorted names of `jaq_json::funs()` in jaq-json 2.0.3, reviewed: pure
+/// value functions (`jaq-json-2.0.3 src/funs.rs:149-189`), no I/O, environment,
+/// clock or process access.
+const JSON_NATIVES: &[&str] = &[
+    "bsearch", "contains", "fromjson", "has", "indices", "length", "tobytes", "tojson",
+];
