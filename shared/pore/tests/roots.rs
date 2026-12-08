@@ -319,3 +319,56 @@ fn root_relative_dir_is_refused() {
         assert_eq!(e.code, Code::OutsideRoots, "{dir}");
     }
 }
+
+/// A verbatim (`\\?\`) path does not treat `/` as a separator, so `std` parses
+/// `\\?\C:\root\sub/..` as one odd component and `select`'s `..` refusal never sees a
+/// `..`; `PathBuf::push` then folds the `..` lexically. This pins what that means for
+/// the roots: such a `dir` can never leave them. A form that climbs out is
+/// `outside_roots` whether or not anything exists, with the same message as every
+/// other escape, and a form that stays inside resolves to the directory the text
+/// names, without a lookup of the folded component. Windows only (a verbatim path
+/// has no Unix form); compile-checked on Linux, the Windows run is the CI job.
+#[cfg(windows)]
+#[test]
+fn verbatim_dir_with_forward_slash_dotdot_never_leaves_the_roots() {
+    let root = TempDir::new().unwrap();
+    fs::create_dir(root.path().join("sub")).unwrap();
+    let roots = vec![canon(root.path())];
+    let base = roots[0].display().to_string();
+    assert!(
+        base.starts_with(r"\\?\"),
+        "canonical roots are verbatim: {base}"
+    );
+
+    // Inside: the folded `..` leaves the root itself, whether `sub` exists or not.
+    for dir in [
+        format!(r"{base}\sub/.."),
+        format!(r"{base}\no-such-dir/.."),
+        format!(r"{base}\sub/../sub/.."),
+    ] {
+        let selected = match select(&roots, Some(&dir)) {
+            Ok(s) => s,
+            Err(e) => panic!("`{dir}` was refused: {e}"),
+        };
+        assert_eq!(selected.root, roots[0], "{dir}");
+        assert_eq!(selected.dir, roots[0], "{dir}");
+    }
+
+    // Outside: one `..` too many, onto something that exists (the temporary
+    // directory holding the root) and onto something that does not.
+    let mut messages = Vec::new();
+    for dir in [
+        format!(r"{base}\sub/../.."),
+        format!(r"{base}\no-such-dir/../.."),
+        format!(r"{base}\sub/../../no-such-sibling"),
+        format!(r"{base}\sub/../../../../../.."),
+    ] {
+        let e = match select(&roots, Some(&dir)) {
+            Err(e) => e,
+            Ok(selected) => panic!("`{dir}` was accepted as {selected:?}"),
+        };
+        assert_eq!(e.code, Code::OutsideRoots, "{dir}");
+        messages.push(e.message.replace(&dir, "<dir>"));
+    }
+    assert!(messages.windows(2).all(|w| w[0] == w[1]), "{messages:?}");
+}
