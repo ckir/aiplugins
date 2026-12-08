@@ -255,10 +255,10 @@ pub(crate) fn slash_join(path: &Path) -> Option<String> {
 /// populated. A regex or wildcard query has no terms, so such a hit has neither.
 #[derive(Debug, Clone, Serialize)]
 pub struct FileHit {
-    /// Relative to the selected root, with `/` between components on every host. The
-    /// stored `filepath` and a `glob` are relative to the search `dir` instead, so a
-    /// hit path is a valid `filepath:` value or `glob` only when the search has no `dir` below
-    /// the root.
+    /// Relative to the selected root, with `/` between components on every host. A
+    /// literal name, not a pattern: it is a `filepath:` value or a `glob` only after the
+    /// characters of those syntaxes are escaped with `\`, and only when the search has no
+    /// `dir` below the root (the stored `filepath` and a `glob` are relative to the `dir`).
     pub path: String,
     pub score: f32,
     #[serde(skip_serializing_if = "Vec::is_empty")]

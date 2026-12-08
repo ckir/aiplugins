@@ -1480,10 +1480,9 @@ fn snippets_true_returns_a_snippet_instead_of_lines() {
     );
 }
 
-/// A hit path is `/`-joined on every host, with the `dir` prefix, so it reads back
-/// unchanged into `filepath:`, `glob` and `dir` (ROADMAP: pore hit paths and the host
-/// separator). On Windows the walker's own form is `a\b\c.txt`; the stored and the
-/// returned form must not be.
+/// A hit path is `/`-joined on every host, with the `dir` prefix (ROADMAP: pore hit
+/// paths and the host separator). On Windows the walker's own form is `a\b\c.txt`; the
+/// stored and the returned form must not be.
 #[test]
 fn hit_paths_are_slash_joined_whatever_the_host() {
     let f = fx(&[
@@ -1505,7 +1504,8 @@ fn hit_paths_are_slash_joined_whatever_the_host() {
     assert_eq!(v["hits"][0]["lines"][0]["number"], json!(2));
 }
 
-/// The path a hit returned works as the value of `filepath:` and as a `glob`.
+/// The path a hit returned (a name with no metacharacter) works as the value of `filepath:`
+/// and as a `glob`, with no `dir` below the root.
 #[test]
 fn a_returned_path_works_as_a_filepath_query_and_a_glob() {
     let f = fx(&[
@@ -1568,15 +1568,74 @@ fn a_backslash_in_a_unix_name_must_be_escaped_in_a_query_and_a_glob() {
     assert_eq!(hit(search(&f.env, &glob(&escaped))), [name]);
 }
 
+/// Capstone r2 (CC-1): a hit path is a literal name, not a pattern. `[id].tsx` is a
+/// character class as a glob (it matches nothing) and `!notes.txt` is an exclusion of
+/// `notes.txt` (it selects no file in particular: every file is returned); each works
+/// once escaped with `\` (the ignore crate turns
+/// `backslash_escape` on for every host: ignore-0.4.34 src/gitignore.rs:534).
+#[test]
+fn a_name_with_glob_metacharacters_must_be_escaped_in_a_glob() {
+    let f = fx(&[
+        ("[id].tsx", "needle a"),
+        ("!notes.txt", "needle b"),
+        ("x.txt", "needle c"),
+    ]);
+    let glob = |g: &str| {
+        let mut paths = hit_paths(
+            &search(
+                &f.env,
+                &SearchRequest {
+                    glob: vec![g.to_string()],
+                    ..req("needle")
+                },
+            )
+            .unwrap(),
+        );
+        paths.sort();
+        paths
+    };
+    assert!(glob("[id].tsx").is_empty());
+    assert_eq!(glob("\\[id\\].tsx"), ["[id].tsx"]);
+    assert_eq!(glob("!notes.txt"), ["!notes.txt", "[id].tsx", "x.txt"]);
+    assert_eq!(glob("\\!notes.txt"), ["!notes.txt"]);
+    // In a `filepath:` phrase neither is special.
+    for name in ["[id].tsx", "!notes.txt"] {
+        let r = search(&f.env, &req(&format!("filepath:\"{name}\""))).unwrap();
+        assert_eq!(hit_paths(&r), [name]);
+    }
+}
+
+/// Capstone r2 (CC-1): a `"` in a name ends a `filepath:` phrase; escaped it matches.
+#[cfg(unix)]
+#[test]
+fn a_quote_in_a_unix_name_must_be_escaped_in_a_filepath_phrase() {
+    let f = fx(&[("q\"uote.txt", "needle q")]);
+    let e = search(&f.env, &req("filepath:\"q\"uote.txt\"")).unwrap_err();
+    assert_eq!(e.code, Code::BadArgument);
+    let r = search(&f.env, &req("filepath:\"q\\\"uote.txt\"")).unwrap();
+    assert_eq!(hit_paths(&r), ["q\"uote.txt"]);
+}
+
 /// Capstone r1 (AB-1, PP-1): the hit path is relative to the root, but the stored
 /// `filepath` and a `glob` are relative to the `dir` of the search, so a hit path is a
 /// query or glob value only without a `dir`; its directory part is a valid `dir`, the
 /// whole path (a file) is not.
 #[test]
 fn under_a_dir_filepath_and_glob_are_relative_to_the_dir_and_a_file_is_no_dir() {
-    let f = fx(&[("sub/a.txt", "needle one"), ("c.txt", "needle three")]);
-    let in_sub = |q: &str| hit_paths(&search(&f.env, &req_dir(q, "sub")).unwrap());
-    assert_eq!(in_sub("needle"), ["sub/a.txt"]);
+    let f = fx(&[
+        ("sub/a.txt", "needle one"),
+        ("sub/deep/b.txt", "needle two"),
+        ("c.txt", "needle three"),
+    ]);
+    let in_sub = |q: &str| {
+        let mut paths = hit_paths(&search(&f.env, &req_dir(q, "sub")).unwrap());
+        paths.sort();
+        paths
+    };
+    assert_eq!(in_sub("needle"), ["sub/a.txt", "sub/deep/b.txt"]);
+    // A name two levels below `dir`: the stored remainder holds a `/` of its own.
+    assert_eq!(in_sub("filepath:\"deep/b.txt\""), ["sub/deep/b.txt"]);
+    assert!(in_sub("filepath:\"sub/deep/b.txt\"").is_empty());
     assert_eq!(in_sub("filepath:\"a.txt\""), ["sub/a.txt"]);
     assert!(in_sub("filepath:\"sub/a.txt\"").is_empty());
     let glob = |g: &str| SearchRequest {
@@ -1587,7 +1646,12 @@ fn under_a_dir_filepath_and_glob_are_relative_to_the_dir_and_a_file_is_no_dir() 
         hit_paths(&search(&f.env, &glob("a.txt")).unwrap()),
         ["sub/a.txt"]
     );
+    assert_eq!(
+        hit_paths(&search(&f.env, &glob("deep/b.txt")).unwrap()),
+        ["sub/deep/b.txt"]
+    );
     assert!(hit_paths(&search(&f.env, &glob("sub/a.txt")).unwrap()).is_empty());
+    assert!(hit_paths(&search(&f.env, &glob("sub/deep/b.txt")).unwrap()).is_empty());
     let e = search(&f.env, &req_dir("needle", "sub/a.txt")).unwrap_err();
     assert_eq!(e.code, Code::NotFound);
 }

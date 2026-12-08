@@ -117,10 +117,12 @@ macOS.
   a timeout.
 - A line of a hit is cut at 2000 bytes (at a character boundary) and ends in `...`.
 - A hit's `path` is relative to the selected root and joins its components with `/` on every
-  host, Windows included. With no `dir` below the root it works unchanged as a `filepath:` value
-  and a `glob`, and its directory part is a valid `dir`. With a `dir`, `filepath:` and `glob` are
-  relative to that `dir`, not to the root. A Unix name holding a backslash keeps it in `path`; a
-  `filepath:` phrase or a `glob` must write it as `\\`.
+  host, Windows included. It is a literal name, not a pattern. With no `dir` below the root it
+  is the value for `filepath:` (inside quotes) and for a `glob` once the characters of those
+  syntaxes are escaped with `\`: `"` and `\` in a `filepath:` phrase; `\`, `*`, `?`, `[`, `]`,
+  `{`, `}` and a leading `!` in a `glob` (`[id].tsx` is the glob `\[id\].tsx`). Its directory
+  part is a valid `dir`. With a `dir`, `filepath:` and `glob` are relative to that `dir`, not to
+  the root. A Unix name holding a backslash keeps it in `path`.
 - `aggregate` returns at most 10 buckets (tantivy's default) without saying so.
 - An orphaned jq worker keeps running if the parent process dies mid-filter. No
   parent-death signal is set on purpose, because `PR_SET_PDEATHSIG` fires when the spawning
