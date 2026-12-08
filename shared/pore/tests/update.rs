@@ -410,6 +410,57 @@ fn nested_files_update_incrementally_on_modify_and_delete() {
     assert_eq!(paths(&index, "needle"), ["a/b/c.txt"]);
 }
 
+/// Test audit (root-relative filepath) TA-MG-2: under a `dir` below the root the stored path is
+/// root-relative, so an update that finds a changed file deletes the old document by that same
+/// string. A delete by the dir-relative path would leave the old document and add a second one.
+#[test]
+fn nested_files_under_a_dir_update_incrementally_on_modify_and_delete() {
+    let fx = fixture(&[
+        ("sub/deep/b.txt", "needle first"),
+        ("sub/a.txt", "needle other"),
+        ("outside.txt", "needle outside"),
+    ]);
+    let sub = fs::canonicalize(fx.root.join("sub")).unwrap();
+    let mut index = FileIndex::open(
+        &fx.root,
+        &sub,
+        Some(&fx.cache),
+        &FileIndexOptions::default(),
+        &Limits::default(),
+    )
+    .unwrap();
+    update_index(&mut index);
+    assert_eq!(paths(&index, "needle"), ["sub/a.txt", "sub/deep/b.txt"]);
+
+    let unchanged = update_index(&mut index);
+    assert_eq!(
+        (unchanged.indexed, unchanged.removed),
+        (0, 0),
+        "{unchanged:?}"
+    );
+
+    let file = fx.root.join("sub").join("deep").join("b.txt");
+    fs::write(&file, "needle second").unwrap();
+    set_mtime(&file, later(10));
+    let modified = update_index(&mut index);
+    assert_eq!(modified.indexed, 1, "{modified:?}");
+    assert_eq!(
+        paths(&index, "needle"),
+        ["sub/a.txt", "sub/deep/b.txt"],
+        "one hit each, no duplicate"
+    );
+    assert!(
+        paths(&index, "first").is_empty(),
+        "the old document is gone"
+    );
+    assert_eq!(paths(&index, "second"), ["sub/deep/b.txt"]);
+
+    fs::remove_file(fx.root.join("sub").join("a.txt")).unwrap();
+    let deleted = update_index(&mut index);
+    assert_eq!(deleted.removed, 1, "{deleted:?}");
+    assert_eq!(paths(&index, "needle"), ["sub/deep/b.txt"]);
+}
+
 /// Test audit TA-CA-1: a name that is not UTF-8 is skipped, not indexed under a lossy name
 /// (`bad\u{FFFD}.txt`) that no file has. Linux only: other file systems refuse such a name.
 #[cfg(target_os = "linux")]

@@ -669,13 +669,16 @@ fn a_mismatched_cache_is_emptied_even_when_the_configuration_differs() {
     update_index(&mut first);
     drop(first);
 
+    // Before `open` empties it, the new position is refused: the metadata of the cache is read
+    // whatever its configuration (`txt_only` differs from the default used below).
     let default = FileIndexOptions::default();
+    let err = FileIndex::open_existing(&root, &sub, &cache, &default, &limits)
+        .expect_err("the old position is refused");
+    assert_eq!(err.code, Code::IndexIncompatible);
+
     let second = FileIndex::open(&root, &sub, Some(&cache), &default, &limits).unwrap();
     let hits = search_file_index(&second, "needle", &FileSearchOptions::default());
     assert!(hits.is_empty(), "no document of the old form: {hits:?}");
-    drop(second);
-    let err = FileIndex::open_existing(&root, &sub, &cache, &txt_only, &limits).err();
-    assert!(err.is_some(), "the old position is refused too");
 }
 
 /// Capstone r2: an index whose metadata file is gone (an interrupted first update, a deletion)
@@ -757,6 +760,143 @@ fn a_cache_built_for_another_root_at_the_same_position_is_not_reused() {
     update_index(&mut second);
     assert!(search_file_index(&second, "alpha", &default).is_empty());
     assert_eq!(search_file_index(&second, "beta", &default).len(), 1);
+}
+
+/// Builds a cache at `(root, root/sub)` holding `sub/a.txt`, returns `(root, sub, cache)`.
+fn cache_built_at_sub(tmp: &tempfile::TempDir) -> (PathBuf, PathBuf, PathBuf) {
+    let root = root_of(tmp);
+    create_test_files(
+        &root,
+        &[("a.txt", "outside needle"), ("sub/a.txt", "inside needle")],
+    );
+    let sub = fs::canonicalize(root.join("sub")).unwrap();
+    let cache = cache_of(tmp);
+    let mut first = FileIndex::open(
+        &root,
+        &sub,
+        Some(&cache),
+        &FileIndexOptions::default(),
+        &Limits::default(),
+    )
+    .unwrap();
+    update_index(&mut first);
+    (root, sub, cache)
+}
+
+/// Test audit TA-MG-1: `open_existing` only reads. Refusing a cache built for another position
+/// must not touch it (the callers hold the shared lock, `src/search.rs:365`), and the position it
+/// was built for still opens afterwards.
+#[test]
+fn open_existing_leaves_a_mismatched_cache_untouched() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (root, sub, cache) = cache_built_at_sub(&tmp);
+    let opts = FileIndexOptions::default();
+    let limits = Limits::default();
+    let before = snapshot(&cache);
+
+    let err = FileIndex::open_existing(&root, &root, &cache, &opts, &limits)
+        .expect_err("another position must be refused");
+    assert_eq!(err.code, Code::IndexIncompatible);
+    assert_eq!(snapshot(&cache), before, "the refused cache is untouched");
+
+    let index = FileIndex::open_existing(&root, &sub, &cache, &opts, &limits)
+        .expect("the position it was built for still opens");
+    let hits = search_file_index(&index, "inside", &FileSearchOptions::default());
+    assert_eq!(hits.len(), 1, "{hits:?}");
+}
+
+/// Test audit TA-SC-1: emptying a cache keeps `pore_cache.json` (the marker the cache manager
+/// reads, `PRESERVED_FILES` in `src/common.rs`), whichever way the emptying is reached.
+#[test]
+fn emptying_a_mismatched_cache_keeps_the_cache_marker() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (root, _sub, cache) = cache_built_at_sub(&tmp);
+    let marker = cache.join("pore_cache.json");
+    fs::write(&marker, b"{\"marker\":true}").unwrap();
+
+    let index = FileIndex::open(
+        &root,
+        &root,
+        Some(&cache),
+        &FileIndexOptions::default(),
+        &Limits::default(),
+    )
+    .unwrap();
+    assert!(
+        search_file_index(&index, "needle", &FileSearchOptions::default()).is_empty(),
+        "the old documents are gone"
+    );
+    assert_eq!(
+        fs::read(&marker).unwrap(),
+        b"{\"marker\":true}",
+        "the marker survives the emptying"
+    );
+}
+
+/// Test audit TA-SC-2: metadata that is present but unreadable gives no known position, so
+/// `open` empties the cache exactly as for a deleted file. A check that only looked for the file's
+/// existence would serve the documents of another position.
+#[test]
+fn an_index_with_corrupt_metadata_is_emptied_by_open() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let (root, sub, cache) = cache_built_at_sub(&tmp);
+    fs::write(cache.join(pore::common::METADATA_FILE), b"{ not json").unwrap();
+
+    let err = FileIndex::open_existing(
+        &root,
+        &sub,
+        &cache,
+        &FileIndexOptions::default(),
+        &Limits::default(),
+    )
+    .expect_err("a cache with unreadable metadata is refused");
+    assert_eq!(err.code, Code::IndexIncompatible);
+
+    let index = FileIndex::open(
+        &root,
+        &root,
+        Some(&cache),
+        &FileIndexOptions::default(),
+        &Limits::default(),
+    )
+    .unwrap();
+    let hits = search_file_index(&index, "needle", &FileSearchOptions::default());
+    assert!(hits.is_empty(), "no document of unknown position: {hits:?}");
+}
+
+/// Test audit TA-BS-1: the same directory opened under a root one level deeper has the same
+/// `for_dir` and a different, non-empty `dir_rel` (`a/b` against `b`). Only the recorded
+/// position tells the two apart, and the stored paths differ (`a/b/x.txt` against `b/x.txt`).
+#[test]
+fn a_cache_built_for_the_same_dir_under_a_deeper_root_is_not_reused() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = root_of(&tmp);
+    create_test_files(&root, &[("a/b/x.txt", "deep needle")]);
+    let upper = fs::canonicalize(root.join("a")).unwrap();
+    let deep = fs::canonicalize(root.join("a").join("b")).unwrap();
+    let cache = cache_of(&tmp);
+    let opts = FileIndexOptions::default();
+    let limits = Limits::default();
+
+    let mut first = FileIndex::open(&root, &deep, Some(&cache), &opts, &limits).unwrap();
+    update_index(&mut first);
+    let default = FileSearchOptions::default();
+    assert_eq!(
+        search_file_index(&first, "needle", &default)[0].path,
+        "a/b/x.txt"
+    );
+    drop(first);
+
+    let err = FileIndex::open_existing(&upper, &deep, &cache, &opts, &limits)
+        .expect_err("the same dir under another root must be refused");
+    assert_eq!(err.code, Code::IndexIncompatible);
+
+    let mut second = FileIndex::open(&upper, &deep, Some(&cache), &opts, &limits).unwrap();
+    assert!(search_file_index(&second, "needle", &default).is_empty());
+    update_index(&mut second);
+    let hits = search_file_index(&second, "needle", &default);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].path, "b/x.txt");
 }
 
 #[test]
