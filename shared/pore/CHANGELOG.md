@@ -82,7 +82,7 @@ All notable changes to the `pore` engine crate are documented here.
   is a valid `dir`; with a `dir`, `filepath:` stays relative to it. It is not a safe `glob`, which is
   a gitignore-style pattern (a name without a `/` matches at any depth; `\`, `*`, `?`, `[`, `{`, a
   leading `#` or `!` and a trailing space are syntax). A Unix name holding a backslash keeps it in
-  the hit. `FileHit.path` is a `String`, and the index schema version is 2, so an existing cache is
+  the hit. A name with more than 8 `(` cannot be a `filepath:` query (the limit counts inside quotes). `FileHit.path` is a `String`, and the index schema version is 2, so an existing cache is
   rebuilt on first use.
 
 ### Changed

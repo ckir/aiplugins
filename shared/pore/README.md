@@ -123,7 +123,9 @@ macOS.
   the root. A hit path is not a safe `glob`: `glob` is a gitignore-style pattern list, so a name
   without a `/` matches at any depth (`a.txt` also selects `sub/a.txt`; `/a.txt` anchors it),
   and `\`, `*`, `?`, `[`, `{`, a leading `#` or `!` and a trailing space are pattern syntax a
-  name can hold. A Unix name holding a backslash keeps it in `path`.
+  name can hold. A Unix name holding a backslash keeps it in `path`. The query limits count `(`
+  inside quotes too, so a name with more than 8 `(` (or a query over 4096 bytes) cannot be given
+  as a `filepath:` query.
 - `aggregate` returns at most 10 buckets (tantivy's default) without saying so.
 - An orphaned jq worker keeps running if the parent process dies mid-filter. No
   parent-death signal is set on purpose, because `PR_SET_PDEATHSIG` fires when the spawning

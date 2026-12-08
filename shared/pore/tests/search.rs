@@ -1629,6 +1629,20 @@ fn a_trailing_space_in_a_unix_name_needs_escaping_in_a_glob() {
     assert_eq!(hit_paths(&r), ["trail "]);
 }
 
+/// Capstone r4: the query limits count `(` over the whole text, quotes included
+/// (`check_limits`, src/query.rs), so a name with more than `MAX_QUERY_PARENS` `(` is a hit
+/// that cannot be given back as a `filepath:` query. Eight still works.
+#[test]
+fn a_name_with_more_than_eight_open_parens_cannot_be_a_filepath_query() {
+    let eight = "((((((((a.txt";
+    let nine = "(((((((((b.txt";
+    let f = fx(&[(eight, "needle a"), (nine, "needle b")]);
+    let r = search(&f.env, &req(&format!("filepath:\"{eight}\""))).unwrap();
+    assert_eq!(hit_paths(&r), [eight]);
+    let e = search(&f.env, &req(&format!("filepath:\"{nine}\""))).unwrap_err();
+    assert_eq!(e.code, Code::BadArgument);
+}
+
 /// Capstone r2 (CC-1): a hit path is a literal name, not a pattern. `[id].tsx` is a
 /// character class as a glob (it matches nothing) and `!notes.txt` is an exclusion of
 /// `notes.txt` (it selects no file in particular: every file is returned); each works
