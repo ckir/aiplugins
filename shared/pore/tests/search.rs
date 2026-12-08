@@ -434,13 +434,7 @@ fn dir_subdirectory_returns_root_relative_paths() {
     let r = search(&f.env, &req_dir("needle", "sub")).unwrap();
     let v = as_json(&r);
     assert_eq!(v["root"], s(&f.root));
-    // Hit paths use the host's separator (`sub\a.txt` on Windows); ROADMAP.md tracks
-    // whether they should be normalized to `/`.
-    let expected = Path::new("sub")
-        .join("a.txt")
-        .to_string_lossy()
-        .into_owned();
-    assert_eq!(hit_paths(&r), [expected]);
+    assert_eq!(hit_paths(&r), ["sub/a.txt"]);
     assert_eq!(v["hits"][0]["lines"][0]["number"], json!(2));
     assert_eq!(v["hits"][0]["lines"][0]["text"], json!("needle here"));
 }
@@ -1484,4 +1478,69 @@ fn snippets_true_returns_a_snippet_instead_of_lines() {
             .is_none_or(|l| l.as_array().is_none_or(|a| a.is_empty())),
         "{hit}"
     );
+}
+
+/// A hit path is `/`-joined on every host, with the `dir` prefix, so it reads back
+/// unchanged into `filepath:`, `glob` and `dir` (ROADMAP: pore hit paths and the host
+/// separator). On Windows the walker's own form is `a\b\c.txt`; the stored and the
+/// returned form must not be.
+#[test]
+fn hit_paths_are_slash_joined_whatever_the_host() {
+    let f = fx(&[
+        ("a/b/c.txt", "one\nneedle here\nthree"),
+        ("a/d.txt", "needle too"),
+        ("top.txt", "needle top"),
+    ]);
+    // `dir` below the root: the prefix and the stored remainder are both joined with `/`.
+    let r = search(&f.env, &req_dir("needle", "a")).unwrap();
+    let mut paths = hit_paths(&r);
+    paths.sort();
+    assert_eq!(paths, ["a/b/c.txt", "a/d.txt"]);
+    assert!(paths.iter().all(|p| !p.contains('\\')), "{paths:?}");
+    // A deeper `dir`, given with `/` (accepted on every host).
+    let r = search(&f.env, &req_dir("needle", "a/b")).unwrap();
+    assert_eq!(hit_paths(&r), ["a/b/c.txt"]);
+    // The line lookup still opens the file through the native path.
+    let v = as_json(&r);
+    assert_eq!(v["hits"][0]["lines"][0]["number"], json!(2));
+}
+
+/// The path a hit returned works as the value of `filepath:` and as a `glob`.
+#[test]
+fn a_returned_path_works_as_a_filepath_query_and_a_glob() {
+    let f = fx(&[
+        ("sub/deep/a.txt", "needle one"),
+        ("sub/b.txt", "needle two"),
+        ("c.txt", "needle three"),
+    ]);
+    let all = search(&f.env, &req("needle")).unwrap();
+    let mut paths = hit_paths(&all);
+    paths.sort();
+    assert_eq!(paths, ["c.txt", "sub/b.txt", "sub/deep/a.txt"]);
+    for path in &paths {
+        let r = search(&f.env, &req(&format!("filepath:\"{path}\""))).unwrap();
+        assert_eq!(
+            hit_paths(&r),
+            std::slice::from_ref(path),
+            "filepath:\"{path}\""
+        );
+    }
+    let globbed = SearchRequest {
+        glob: vec!["sub/deep/a.txt".to_string()],
+        ..req("needle")
+    };
+    assert_eq!(
+        hit_paths(&search(&f.env, &globbed).unwrap()),
+        ["sub/deep/a.txt"]
+    );
+}
+
+/// On Unix a file name may hold a backslash; joining the components with `/` must not
+/// touch it (a `replace('\\', "/")` would).
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_unix_file_name_is_kept() {
+    let f = fx(&[("we\\ird/na\\me.txt", "needle backslash")]);
+    let r = search(&f.env, &req("needle")).unwrap();
+    assert_eq!(hit_paths(&r), ["we\\ird/na\\me.txt"]);
 }

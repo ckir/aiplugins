@@ -94,7 +94,7 @@ fn parse_needs_no_directory_and_the_query_runs_on_a_real_index() {
         .unwrap()
         .hits;
     assert_eq!(hits_a.len(), 1);
-    assert!(hits_a[0].path.to_string_lossy().ends_with("a.txt"));
+    assert!(hits_a[0].path.ends_with("a.txt"));
     assert_eq!(hits_b.len(), 2);
 }
 
@@ -178,7 +178,7 @@ fn parsed_query_stems_like_the_index() {
         .unwrap()
         .hits;
     assert_eq!(hits.len(), 1);
-    assert!(hits[0].path.to_string_lossy().ends_with("a.txt"));
+    assert!(hits[0].path.ends_with("a.txt"));
 }
 
 /// Capstone r5 (owner ruling V1): at most `MAX_QUERY_REGEXES` regexes, counted by

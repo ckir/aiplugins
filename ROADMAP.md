@@ -102,4 +102,4 @@ Spec: `docs/specs/2026-10-18-opencode-ctl-mcp-design.md`. After execution comes 
 
 ## pore: hit paths use the host's path separator
 
-**Status:** OPEN 2026-12-08 - on Windows a hit path is `sub\a.txt`, elsewhere `sub/a.txt` (`shared/pore/src/search.rs:130` prints the stored `Path` with `to_string_lossy`; found by the first Windows CI run of PR 1a, `tests/search.rs` `dir_subdirectory_returns_root_relative_paths`). Spec 5 says only "relative to the selected root". PR 1a keeps the host form and its test expects it. Decide before `pore-mcp-cc` ships whether tool output should always use `/` (consistent for a model across hosts; the stored path and the safe-open walk must then accept it, and a file name holding a backslash on Unix must stay as is).
+**Status:** IMPLEMENTED 2026-12-08 - owner chose Option C′ after an agy-first consult: hit paths and the stored `filepath` are `/`-joined on every host (`slash_join`, `shared/pore/src/file.rs`; index schema version 2; spec 5 and 14.6 amended). Open until its PR merges; the capstone of this change has not run.

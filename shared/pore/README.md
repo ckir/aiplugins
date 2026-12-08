@@ -116,6 +116,8 @@ macOS.
   lock is held; every other call on that cache then returns `busy`. PR 2 must bound it with
   a timeout.
 - A line of a hit is cut at 2000 bytes (at a character boundary) and ends in `...`.
+- A hit's `path` is relative to the selected root and joins its components with `/` on every
+  host, Windows included; it works unchanged as a `filepath:` value, a `glob` and a `dir`.
 - `aggregate` returns at most 10 buckets (tantivy's default) without saying so.
 - An orphaned jq worker keeps running if the parent process dies mid-filter. No
   parent-death signal is set on purpose, because `PR_SET_PDEATHSIG` fires when the spawning

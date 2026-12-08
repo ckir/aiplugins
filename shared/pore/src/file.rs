@@ -111,6 +111,8 @@ pub struct FileIndex {
     root: PathBuf,
     /// `dir` relative to `root`; empty when they are the same directory.
     dir_rel: PathBuf,
+    /// `dir_rel` in the portable form (`/`-joined); empty when `dir_rel` is.
+    dir_rel_slash: String,
     limits: Limits,
     index: Index,
     filepath: Field,
@@ -233,9 +235,28 @@ pub struct Line {
 /// snippet with the match wrapped in `**` instead. Both are omitted when
 /// [`FileSearchOptions::filename_only`] is true, and only one of the two is ever
 /// populated. A regex or wildcard query has no terms, so such a hit has neither.
+/// A relative path as `/`-joined components: the one form the index stores, a hit
+/// returns and a model reads back into `filepath:`, `glob` and `dir`, whatever the host
+/// separator. Only normal components are joined, so a Unix name that holds a `\` keeps
+/// it. `None` for a name that is not UTF-8 or a path that is not purely relative.
+pub(crate) fn slash_join(path: &Path) -> Option<String> {
+    let mut out = String::new();
+    for component in path.components() {
+        let std::path::Component::Normal(name) = component else {
+            return None;
+        };
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(name.to_str()?);
+    }
+    Some(out)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct FileHit {
-    pub path: PathBuf,
+    /// Relative to the selected root, with `/` between components on every host.
+    pub path: String,
     pub score: f32,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<Line>,
@@ -502,6 +523,12 @@ impl FileIndex {
                 )
             })?
             .to_path_buf();
+        let dir_rel_slash = slash_join(&dir_rel).ok_or_else(|| {
+            PoreError::new(
+                Code::BadArgument,
+                format!("dir {} is not valid UTF-8", dir.display()),
+            )
+        })?;
         if !dir.is_dir() {
             return Err(PoreError::new(
                 Code::NotFound,
@@ -554,6 +581,7 @@ impl FileIndex {
             cache_dir,
             root: root.to_path_buf(),
             dir_rel,
+            dir_rel_slash,
             limits: limits.clone(),
             meta,
             filepath,
@@ -737,7 +765,7 @@ impl FileIndex {
                     skipped.fetch_add(1, Ordering::Relaxed);
                     return WalkState::Continue;
                 };
-                let Some(stored) = rel_to_dir.to_str() else {
+                let Some(stored) = slash_join(rel_to_dir) else {
                     // A name that is not UTF-8 cannot be stored or opened again.
                     skipped.fetch_add(1, Ordering::Relaxed);
                     return WalkState::Continue;
@@ -753,9 +781,9 @@ impl FileIndex {
                     return WalkState::Continue;
                 };
                 let modified: DateTime<Utc> = modified.into();
-                if !ctl.rebuild && modified <= last_update && indexed_paths.contains(stored) {
+                if !ctl.rebuild && modified <= last_update && indexed_paths.contains(&stored) {
                     if let Ok(mut set) = live.lock() {
-                        set.insert(stored.to_string());
+                        set.insert(stored);
                     }
                     return WalkState::Continue;
                 }
@@ -779,7 +807,7 @@ impl FileIndex {
                     .into_owned();
                 let doc = PoreFileEntry {
                     filepath_field: self.filepath,
-                    filepath_value: OwnedValue::Str(stored.to_string()),
+                    filepath_value: OwnedValue::Str(stored.clone()),
                     contents_field: self.contents,
                     contents_value: OwnedValue::Str(text),
                     modified_field: self.modified,
@@ -789,14 +817,14 @@ impl FileIndex {
                     ext_field: self.ext,
                     ext_value: OwnedValue::Str(ext),
                 };
-                writer.delete_term(Term::from_field_text(self.filepath, stored));
+                writer.delete_term(Term::from_field_text(self.filepath, &stored));
                 if let Err(e) = writer.add_document(doc) {
                     fail(internal(e));
                     return WalkState::Quit;
                 }
                 indexed.fetch_add(1, Ordering::Relaxed);
                 if let Ok(mut set) = live.lock() {
-                    set.insert(stored.to_string());
+                    set.insert(stored);
                 }
                 WalkState::Continue
             })
@@ -948,7 +976,7 @@ impl FileIndex {
 
         // Survivors in score order, one more than the limit so that `truncated`
         // is decided after the threshold and the safe-open filtering.
-        let mut survivors: Vec<(DocResult, tantivy::TantivyDocument, PathBuf)> = Vec::new();
+        let mut survivors: Vec<(DocResult, tantivy::TantivyDocument, PathBuf, String)> = Vec::new();
         for (score, address) in top_docs {
             // A boost such as `a^<40 nines>` overflows to infinity, which
             // serializes as `null`. Made finite before the threshold test, so the
@@ -965,11 +993,18 @@ impl FileIndex {
             let Some(stored) = doc.get_first(self.filepath).and_then(|v| v.as_str()) else {
                 continue;
             };
-            let rel = self.dir_rel.join(stored);
+            // `stored` is `/`-joined on every host: the native path is rebuilt from its
+            // components for the file system, and the shown path keeps the `/`.
+            let rel = self.dir_rel.join(stored.split('/').collect::<PathBuf>());
             if !safe_open::passes(&self.root, &rel, self.limits.max_file_bytes) {
                 continue;
             }
-            survivors.push((DocResult { score, address }, doc, rel));
+            let shown = if self.dir_rel_slash.is_empty() {
+                stored.to_string()
+            } else {
+                format!("{}/{stored}", self.dir_rel_slash)
+            };
+            survivors.push((DocResult { score, address }, doc, rel, shown));
             if survivors.len() > opts.limit {
                 break;
             }
@@ -989,7 +1024,7 @@ impl FileIndex {
         let mut position_map = if want_detail && !opts.snippets {
             let doc_results: Vec<DocResult> = survivors
                 .iter()
-                .map(|(doc_result, _, _)| DocResult {
+                .map(|(doc_result, _, _, _)| DocResult {
                     score: doc_result.score,
                     address: doc_result.address,
                 })
@@ -1002,7 +1037,7 @@ impl FileIndex {
         // The serialized hits are a JSON array: two brackets and a comma between hits.
         let mut total_bytes = 2usize;
         let mut hits = Vec::new();
-        for (doc_result, doc, rel) in survivors {
+        for (doc_result, doc, rel, shown) in survivors {
             let mut lines = Vec::new();
             let mut snippet = None;
             if let Some(generator) = &snippet_generator {
@@ -1024,7 +1059,7 @@ impl FileIndex {
                 }
             }
             let hit = FileHit {
-                path: rel,
+                path: shown,
                 score: doc_result.score,
                 lines,
                 snippet,
@@ -1055,6 +1090,40 @@ impl FileIndex {
 
 #[cfg(test)]
 mod tests {
+    use super::slash_join;
+
+    #[test]
+    fn slash_join_joins_components_with_a_slash() {
+        let p: PathBuf = ["a", "b", "c.txt"].iter().collect();
+        assert_eq!(slash_join(&p).as_deref(), Some("a/b/c.txt"));
+        assert_eq!(slash_join(Path::new("")).as_deref(), Some(""));
+        assert_eq!(slash_join(Path::new("x")).as_deref(), Some("x"));
+        // Not purely relative: refused, never silently rewritten.
+        assert_eq!(slash_join(Path::new("a/../b")), None);
+        assert_eq!(slash_join(Path::new("/abs")), None);
+    }
+
+    /// Unix only: a `\` is a legal name byte there and is kept; on Windows it is a separator
+    /// and the walker never produces one inside a name.
+    #[cfg(unix)]
+    #[test]
+    fn slash_join_keeps_a_backslash_in_a_unix_name() {
+        assert_eq!(
+            slash_join(Path::new("we\\ird/n")).as_deref(),
+            Some("we\\ird/n")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn slash_join_turns_a_windows_separator_into_a_slash() {
+        assert_eq!(
+            slash_join(Path::new(r"a\b\c.txt")).as_deref(),
+            Some("a/b/c.txt")
+        );
+        assert_eq!(slash_join(Path::new("a/b")).as_deref(), Some("a/b"));
+    }
+
     use super::*;
     use tempfile::TempDir;
 

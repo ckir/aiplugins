@@ -32,9 +32,10 @@ use tantivy::Index;
 use crate::error::{Code, PoreError, Result};
 use crate::language::LanguageRef;
 
-/// Version of the index layout: the field set and the analyzer chain built by
-/// [`create_index`]. A change to either must bump it.
-pub const SCHEMA_VERSION: u32 = 1;
+/// Version of the index layout: the field set, the analyzer chain built by
+/// [`create_index`] and the form of the stored `filepath` (`/`-joined since 2). A
+/// change to any of them must bump it.
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Files [`OpenMode::RebuildOnFailure`] never deletes when it wipes a directory.
 ///
@@ -552,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_one() {
-        assert_eq!(SCHEMA_VERSION, 1);
+    fn schema_version_is_two() {
+        assert_eq!(SCHEMA_VERSION, 2);
     }
 }

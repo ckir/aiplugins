@@ -61,7 +61,7 @@ fn paths(index: &FileIndex, query: &str) -> Vec<String> {
     };
     let mut found: Vec<String> = search_file_index(index, query, &opts)
         .into_iter()
-        .map(|hit| hit.path.to_string_lossy().replace('\\', "/"))
+        .map(|hit| hit.path)
         .collect();
     found.sort();
     found
