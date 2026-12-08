@@ -117,10 +117,11 @@ macOS.
   a timeout.
 - A line of a hit is cut at 2000 bytes (at a character boundary) and ends in `...`.
 - A hit's `path` is relative to the selected root and joins its components with `/` on every
-  host, Windows included. It is a literal name, not a pattern. With no `dir` below the root it
-  is the value for `filepath:` (inside quotes, with `"` and `\` escaped by a `\`), and its
-  directory part is a valid `dir`; with a `dir`, `filepath:` is relative to that `dir`, not to
-  the root. A hit path is not a safe `glob`: `glob` is a gitignore-style pattern list, so a name
+  host, Windows included. It is a literal name, not a pattern. It is the value
+  for `filepath:` (inside quotes, with `"` and `\` escaped by a `\`) in every search, also under a
+  `dir`, because the stored `filepath` is relative to the root; its directory part is a valid
+  `dir`. A `glob` is relative to the `dir`, not to the root. A hit path is not a safe `glob`:
+  `glob` is a gitignore-style pattern list, so a name
   without a `/` matches at any depth (`a.txt` also selects `sub/a.txt`; `/a.txt` anchors it),
   and `\`, `*`, `?`, `[`, `{`, a leading `#` or `!` and a trailing space are pattern syntax a
   name can hold. A Unix name holding a backslash keeps it in `path`. The query limits count `(`

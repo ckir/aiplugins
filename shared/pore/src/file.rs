@@ -98,8 +98,8 @@ impl Document for PoreFileEntry {
 /// and metadata about the indexed directory. Created via [`FileIndex::open`].
 ///
 /// `root` is the canonical workspace root and `dir` the canonical directory
-/// that is indexed, inside `root`. Stored `filepath` values are relative to
-/// `dir`; the `path` of a hit is relative to `root`.
+/// that is indexed, inside `root`. Stored `filepath` values and the `path` of a hit are
+/// relative to `root`, also under a `dir`; a `glob` is relative to `dir`.
 #[derive(Debug, Clone)]
 pub struct FileIndex {
     meta: FileMetadata,
@@ -111,8 +111,6 @@ pub struct FileIndex {
     root: PathBuf,
     /// `dir` relative to `root`; empty when they are the same directory.
     dir_rel: PathBuf,
-    /// `dir_rel` in the portable form (`/`-joined); empty when `dir_rel` is.
-    dir_rel_slash: String,
     limits: Limits,
     index: Index,
     filepath: Field,
@@ -180,6 +178,12 @@ pub struct FileMetadata {
     last_update: DateTime<Utc>,
     config: FileIndexOptions,
     for_dir: PathBuf,
+    /// `for_dir` relative to the root the index was built for, `/`-joined (empty when they
+    /// are the same). The stored `filepath` holds the path relative to that root, so an index
+    /// is only valid for the root-relative position it was built at (absent in a cache that
+    /// predates the field: read as empty).
+    #[serde(default)]
+    dir_rel: String,
 }
 
 impl MetadataConfig for FileIndexOptions {
@@ -214,6 +218,7 @@ impl FileMetadata {
                 Utc,
             ),
             for_dir: fs::canonicalize(&absolute).map_err(|e| io_error(&e, &absolute))?,
+            dir_rel: String::new(),
         })
     }
 }
@@ -255,10 +260,11 @@ pub(crate) fn slash_join(path: &Path) -> Option<String> {
 /// populated. A regex or wildcard query has no terms, so such a hit has neither.
 #[derive(Debug, Clone, Serialize)]
 pub struct FileHit {
-    /// Relative to the selected root, with `/` between components on every host. A
-    /// literal name, not a pattern: it is a `filepath:` value (with `"` and `\` escaped)
-    /// only when the search has no `dir` below the root, because the stored `filepath` is
-    /// relative to the `dir`. It is not a safe `glob`, which is a gitignore-style pattern.
+    /// Relative to the selected root, with `/` between components on every host, and
+    /// the same string the index stores as `filepath`, under a `dir` too. A literal
+    /// name, not a pattern: it is a `filepath:` value (with `"` and `\` escaped). It is
+    /// not a safe `glob`: a `glob` is a gitignore-style pattern list relative to the
+    /// `dir`, not to the root.
     pub path: String,
     pub score: f32,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -546,8 +552,32 @@ impl FileIndex {
             true,
             mode,
         )?;
-        let meta_persisted = meta_opt.is_some();
+        let mut meta_persisted = meta_opt.is_some();
+        let fresh_meta = || -> Result<FileMetadata> {
+            let mut meta = FileMetadata::new(config.clone(), dir)?;
+            meta.dir_rel.clone_from(&dir_rel_slash);
+            Ok(meta)
+        };
         let meta = match (meta_opt, mode) {
+            // The stored `filepath` is relative to the root, so a cache built for another
+            // position of `dir` below the root holds paths of the wrong form. It is refused
+            // when nothing may be rewritten, and otherwise treated as new: the epoch
+            // `last_update` re-indexes every file and the old documents leave as stale.
+            (Some(meta), OpenMode::ExistingOnly) if meta.dir_rel != dir_rel_slash => {
+                return Err(PoreError::new(
+                    Code::IndexIncompatible,
+                    format!(
+                        "the index in {} was built for another position of the directory below the root",
+                        cache_dir
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_default()
+                    ),
+                ));
+            }
+            (Some(meta), _) if meta.dir_rel != dir_rel_slash => {
+                meta_persisted = false;
+                fresh_meta()?
+            }
             (Some(meta), _) => meta,
             (None, OpenMode::ExistingOnly) => {
                 // Never fabricate metadata for an index that was not built for this
@@ -562,7 +592,7 @@ impl FileIndex {
                     ),
                 ));
             }
-            (None, _) => FileMetadata::new(config.clone(), dir)?,
+            (None, _) => fresh_meta()?,
         };
         let field = |name: &str| {
             index
@@ -584,7 +614,6 @@ impl FileIndex {
             cache_dir,
             root: root.to_path_buf(),
             dir_rel,
-            dir_rel_slash,
             limits: limits.clone(),
             meta,
             filepath,
@@ -768,12 +797,12 @@ impl FileIndex {
                     skipped.fetch_add(1, Ordering::Relaxed);
                     return WalkState::Continue;
                 };
-                let Some(stored) = slash_join(rel_to_dir) else {
+                let rel_to_root = self.dir_rel.join(rel_to_dir);
+                let Some(stored) = slash_join(&rel_to_root) else {
                     // A name that is not UTF-8 cannot be stored or opened again.
                     skipped.fetch_add(1, Ordering::Relaxed);
                     return WalkState::Continue;
                 };
-                let rel_to_root = self.dir_rel.join(rel_to_dir);
                 let Ok(safe) = safe_open::open_regular(&self.root, &rel_to_root, max_bytes) else {
                     // Refused: treated as gone, so it stays out of the live set.
                     skipped.fetch_add(1, Ordering::Relaxed);
@@ -996,17 +1025,14 @@ impl FileIndex {
             let Some(stored) = doc.get_first(self.filepath).and_then(|v| v.as_str()) else {
                 continue;
             };
-            // `stored` is `/`-joined on every host: the native path is rebuilt from its
-            // components for the file system, and the shown path keeps the `/`.
-            let rel = self.dir_rel.join(stored.split('/').collect::<PathBuf>());
+            // `stored` is the path relative to the root, `/`-joined on every host: the native
+            // path is rebuilt from its components for the file system, and the shown path is
+            // the stored one.
+            let rel = stored.split('/').collect::<PathBuf>();
             if !safe_open::passes(&self.root, &rel, self.limits.max_file_bytes) {
                 continue;
             }
-            let shown = if self.dir_rel_slash.is_empty() {
-                stored.to_string()
-            } else {
-                format!("{}/{stored}", self.dir_rel_slash)
-            };
+            let shown = stored.to_string();
             survivors.push((DocResult { score, address }, doc, rel, shown));
             if survivors.len() > opts.limit {
                 break;

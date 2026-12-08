@@ -554,7 +554,10 @@ fn search_in_a_subdirectory_keeps_root_relative_paths() {
             .unwrap()
             .to_string()
     };
-    assert_eq!(stored, "x.txt", "the stored path is relative to dir");
+    assert_eq!(
+        stored, "sub/x.txt",
+        "the stored path is relative to the root"
+    );
 
     let hits = search_file_index(&index, "hello", &FileSearchOptions::default());
     assert_eq!(hits.len(), 1);
@@ -571,6 +574,45 @@ fn search_in_a_subdirectory_keeps_root_relative_paths() {
         let hits = search_file_index(&index, "hello", &FileSearchOptions::default());
         assert!(hits.is_empty(), "a symlinked sub must not be followed");
     }
+}
+
+/// O2 guard: the stored `filepath` is relative to the root, so a cache built for another
+/// position of `dir` below the root holds paths of the wrong form. `open_existing` refuses it;
+/// `open` treats it as new and the next update re-indexes every file and drops the old
+/// documents, leaving one hit under the new form.
+#[test]
+fn a_cache_built_for_another_dir_position_is_not_reused() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = root_of(&tmp);
+    create_test_files(&root, &[("sub/x.txt", "hello sub")]);
+    let sub = fs::canonicalize(root.join("sub")).unwrap();
+    let cache = cache_of(&tmp);
+    let opts = FileIndexOptions::default();
+    let limits = Limits::default();
+
+    let mut first = FileIndex::open(&root, &sub, Some(&cache), &opts, &limits).unwrap();
+    update_index(&mut first);
+    let hits = search_file_index(&first, "hello", &FileSearchOptions::default());
+    assert_eq!(hits[0].path, "sub/x.txt");
+    drop(first);
+
+    // The same directory, now selected as the root: its position below the root is `""`.
+    let err = FileIndex::open_existing(&sub, &sub, &cache, &opts, &limits)
+        .expect_err("a cache for another position must be refused");
+    assert_eq!(err.code, Code::IndexIncompatible);
+
+    let mut second = FileIndex::open(&sub, &sub, Some(&cache), &opts, &limits).unwrap();
+    let report = update_index(&mut second);
+    assert_eq!(report.indexed, 1, "{report:?}");
+    assert_eq!(report.removed, 1, "{report:?}");
+    let hits = search_file_index(&second, "hello", &FileSearchOptions::default());
+    assert_eq!(hits.len(), 1, "no document of the old form is left");
+    assert_eq!(hits[0].path, "x.txt");
+
+    // The same position again is reused as it is.
+    drop(second);
+    let again = FileIndex::open_existing(&sub, &sub, &cache, &opts, &limits);
+    assert!(again.is_ok(), "{:?}", again.err());
 }
 
 #[test]
