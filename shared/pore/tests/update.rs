@@ -371,6 +371,79 @@ fn binary_and_non_utf8_files_are_skipped() {
     assert_eq!(paths(&index, "needle"), ["a.txt", "b.txt"]);
 }
 
+/// Test audit TA-SC-1: the incremental update compares, stores and deletes the `/`-joined
+/// form for a name below the root as well as for one at the root. On a host whose native
+/// separator is `\` a native-form comparison would re-index unchanged files, leave a
+/// duplicate of an edited one, or drop a file that did not change.
+#[test]
+fn nested_files_update_incrementally_on_modify_and_delete() {
+    let fx = fixture(&[("a/b/c.txt", "needle first"), ("a/d.txt", "needle other")]);
+    let mut index = fx.open();
+    update_index(&mut index);
+    assert_eq!(paths(&index, "needle"), ["a/b/c.txt", "a/d.txt"]);
+
+    let unchanged = update_index(&mut index);
+    assert_eq!(
+        (unchanged.indexed, unchanged.removed),
+        (0, 0),
+        "{unchanged:?}"
+    );
+    assert_eq!(paths(&index, "needle"), ["a/b/c.txt", "a/d.txt"]);
+
+    let file = fx.root.join("a").join("b").join("c.txt");
+    fs::write(&file, "needle second").unwrap();
+    set_mtime(&file, later(10));
+    let modified = update_index(&mut index);
+    assert_eq!(modified.indexed, 1, "{modified:?}");
+    assert_eq!(modified.removed, 0, "{modified:?}");
+    assert_eq!(
+        paths(&index, "needle"),
+        ["a/b/c.txt", "a/d.txt"],
+        "one hit each, no duplicate"
+    );
+    assert_eq!(paths(&index, "second"), ["a/b/c.txt"]);
+    assert!(paths(&index, "first").is_empty());
+
+    fs::remove_file(fx.root.join("a").join("d.txt")).unwrap();
+    let deleted = update_index(&mut index);
+    assert_eq!(deleted.removed, 1, "{deleted:?}");
+    assert_eq!(paths(&index, "needle"), ["a/b/c.txt"]);
+}
+
+/// Test audit TA-CA-1: a name that is not UTF-8 is skipped, not indexed under a lossy name
+/// (`bad\u{FFFD}.txt`) that no file has. Linux only: other file systems refuse such a name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_name_that_is_not_utf8_is_skipped_by_the_update() {
+    use std::os::unix::ffi::OsStrExt;
+    let fx = fixture(&[("good.txt", "needle good")]);
+    let bad = fx.root.join(std::ffi::OsStr::from_bytes(b"bad\xff.txt"));
+    fs::write(&bad, "needle bad").unwrap();
+    let mut index = fx.open();
+    let report = update_index(&mut index);
+    assert!(report.skipped >= 1, "{report:?}");
+    assert_eq!(paths(&index, "needle"), ["good.txt"]);
+}
+
+/// Test audit TA-CA-1: a `dir` that is not UTF-8 is refused with `BadArgument`, not
+/// accepted under a lossy name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dir_that_is_not_utf8_is_a_bad_argument() {
+    use std::os::unix::ffi::OsStrExt;
+    let fx = fixture(&[("good.txt", "needle good")]);
+    let dir = fx.root.join(std::ffi::OsStr::from_bytes(b"bad\xff"));
+    fs::create_dir(&dir).unwrap();
+    let opened = FileIndex::open(
+        &fx.root,
+        &dir,
+        Some(&fx.cache),
+        &FileIndexOptions::default(),
+        &Limits::default(),
+    );
+    assert_eq!(opened.err().map(|e| e.code), Some(Code::BadArgument));
+}
+
 #[cfg(unix)]
 #[test]
 fn unreadable_entries_do_not_fail_the_update() {

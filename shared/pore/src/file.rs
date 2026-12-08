@@ -1117,6 +1117,20 @@ mod tests {
         );
     }
 
+    /// A name that is not UTF-8 cannot be stored or shown: it is refused, never turned into a
+    /// lossy `U+FFFD` name that no file on disk has (test audit TA-CA-1).
+    #[cfg(unix)]
+    #[test]
+    fn slash_join_refuses_a_name_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let bad = Path::new(std::ffi::OsStr::from_bytes(b"ok/bad\xff.txt"));
+        assert_eq!(slash_join(bad), None);
+        assert_eq!(
+            slash_join(Path::new("ok/fine.txt")).as_deref(),
+            Some("ok/fine.txt")
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn slash_join_turns_a_windows_separator_into_a_slash() {

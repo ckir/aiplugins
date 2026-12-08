@@ -1546,6 +1546,20 @@ fn a_backslash_in_a_unix_file_name_is_kept() {
     assert_eq!(hit_paths(&r), ["we\\ird/na\\me.txt"]);
 }
 
+/// Test audit TA-MG-1: a backslash in the `dir` part of a hit path is kept too. The `dir`
+/// is joined to the stored remainder with `/` and the `\` stays; a `replace('\\', "/")`
+/// there would show `we/ird/...`, a path no file has.
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_unix_dir_name_is_kept() {
+    let f = fx(&[
+        ("we\\ird/na\\me.txt", "needle backslash"),
+        ("other.txt", "needle other"),
+    ]);
+    let r = search(&f.env, &req_dir("needle", "we\\ird")).unwrap();
+    assert_eq!(hit_paths(&r), ["we\\ird/na\\me.txt"]);
+}
+
 /// Capstone r1 (BS-1): a Unix name that holds a backslash keeps it in the hit, but both
 /// the query parser and the glob syntax read `\` as an escape, so the name read back
 /// raw matches nothing and has to be written with the backslash doubled.
