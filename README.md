@@ -126,6 +126,7 @@ and is usually a thin front end.
 | `shared/ghidra-ipc` | Wire protocol, framing and error envelopes for the Ghidra worker channel |
 | `shared/ghidra-worker-ctl` | Headless Ghidra JVM lifecycle: boot, launch, connection, Windows Job Object containment |
 | `shared/ghidra-mcp` | The MCP server and its 19 reverse-engineering tools, plus the embedded Ghidra worker script and driver skill |
+| `shared/pore` | The pore search engine: a Tantivy file index with a hardened jq filter child process (scaffold; not yet fronted by a plugin) |
 
 Fronted by all four agents: [`claude-code/plugins/re-ghidra-mcp-cc`](claude-code/plugins/re-ghidra-mcp-cc/), [`opencode/plugins/re-ghidra-mcp-opencode`](opencode/plugins/re-ghidra-mcp-opencode/), [`antigravity/plugins/re-ghidra-mcp-agy`](antigravity/plugins/re-ghidra-mcp-agy/) and [`qwen/plugins/re-ghidra-mcp-qwen`](qwen/plugins/re-ghidra-mcp-qwen/).
 
