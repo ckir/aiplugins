@@ -16,9 +16,9 @@
 use crate::common::create_index;
 use crate::common::write_atomic;
 use crate::common::IndexMetadata;
-use crate::common::MetadataConfig;
 use crate::common::OpenMode;
 use crate::common::METADATA_FILE;
+use crate::common::{wipe, MetadataConfig};
 use crate::error::{Code, PoreError, Result};
 use crate::language::LanguageRef;
 use crate::limits::Limits;
@@ -180,8 +180,9 @@ pub struct FileMetadata {
     for_dir: PathBuf,
     /// `for_dir` relative to the root the index was built for, `/`-joined (empty when they
     /// are the same). The stored `filepath` holds the path relative to that root, so an index
-    /// is only valid for the root-relative position it was built at (absent in a cache that
-    /// predates the field: read as empty).
+    /// is only valid for the root-relative position and the directory it was built at, which
+    /// `open` and `open_existing` check against `for_dir` (absent in a cache that predates
+    /// the field: read as empty).
     #[serde(default)]
     dir_rel: String,
 }
@@ -544,40 +545,47 @@ impl FileIndex {
                 format!("{} is not a directory", dir.display()),
             ));
         }
-        let (meta_opt, index) = create_index::<FileMetadata, _, _, _, _>(
-            cache_dir,
-            config,
-            "filepath",
-            vec!["contents".to_string()],
-            true,
-            mode,
-        )?;
-        let mut meta_persisted = meta_opt.is_some();
-        let fresh_meta = || -> Result<FileMetadata> {
-            let mut meta = FileMetadata::new(config.clone(), dir)?;
-            meta.dir_rel.clone_from(&dir_rel_slash);
-            Ok(meta)
+        let open_index = || {
+            create_index::<FileMetadata, _, _, _, _>(
+                cache_dir,
+                config,
+                "filepath",
+                vec!["contents".to_string()],
+                true,
+                mode,
+            )
         };
+        let (mut meta_opt, mut index) = open_index()?;
+        // The stored `filepath` is the path relative to the root, so a cache built for another
+        // root, or for another position of `dir` below it, holds paths that name other files.
+        // `open_existing` and a strict open refuse it; `open` empties it before anything can
+        // be searched (a document of the old form would be looked up under the new root), and
+        // the next update indexes the tree again.
+        let canonical_dir = fs::canonicalize(dir).map_err(|e| io_error(&e, dir))?;
+        let built_elsewhere =
+            |meta: &FileMetadata| meta.dir_rel != dir_rel_slash || meta.for_dir != canonical_dir;
+        if meta_opt.as_ref().is_some_and(built_elsewhere) {
+            match (mode, cache_dir) {
+                (OpenMode::RebuildOnFailure, Some(path)) => {
+                    drop(index);
+                    wipe(path)?;
+                    (meta_opt, index) = open_index()?;
+                }
+                _ => {
+                    return Err(PoreError::new(
+                        Code::IndexIncompatible,
+                        format!(
+                            "the index in {} was built for another root or another position of the directory below it",
+                            cache_dir
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_default()
+                        ),
+                    ));
+                }
+            }
+        }
+        let meta_persisted = meta_opt.is_some();
         let meta = match (meta_opt, mode) {
-            // The stored `filepath` is relative to the root, so a cache built for another
-            // position of `dir` below the root holds paths of the wrong form. It is refused
-            // when nothing may be rewritten, and otherwise treated as new: the epoch
-            // `last_update` re-indexes every file and the old documents leave as stale.
-            (Some(meta), OpenMode::ExistingOnly) if meta.dir_rel != dir_rel_slash => {
-                return Err(PoreError::new(
-                    Code::IndexIncompatible,
-                    format!(
-                        "the index in {} was built for another position of the directory below the root",
-                        cache_dir
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_default()
-                    ),
-                ));
-            }
-            (Some(meta), _) if meta.dir_rel != dir_rel_slash => {
-                meta_persisted = false;
-                fresh_meta()?
-            }
             (Some(meta), _) => meta,
             (None, OpenMode::ExistingOnly) => {
                 // Never fabricate metadata for an index that was not built for this
@@ -592,7 +600,11 @@ impl FileIndex {
                     ),
                 ));
             }
-            (None, _) => fresh_meta()?,
+            (None, _) => {
+                let mut meta = FileMetadata::new(config.clone(), dir)?;
+                meta.dir_rel.clone_from(&dir_rel_slash);
+                meta
+            }
         };
         let field = |name: &str| {
             index

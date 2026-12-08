@@ -170,7 +170,7 @@ fn open_or_create(
 }
 
 /// Deletes every regular file in `dir` except [`PRESERVED_FILES`].
-fn wipe(dir: &Path) -> Result<()> {
+pub(crate) fn wipe(dir: &Path) -> Result<()> {
     for entry in fs::read_dir(dir)?.flatten() {
         let preserved = entry
             .file_name()
