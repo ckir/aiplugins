@@ -227,18 +227,10 @@ pub struct Line {
     pub text: String,
 }
 
-/// A single search result for a file.
-///
-/// Contains the path (relative to the workspace root), the relevance score, and
-/// the match detail. By default the detail is [`Line`]s carrying 1-based line
-/// numbers; when [`FileSearchOptions::snippets`] is set it is a plain-text
-/// snippet with the match wrapped in `**` instead. Both are omitted when
-/// [`FileSearchOptions::filename_only`] is true, and only one of the two is ever
-/// populated. A regex or wildcard query has no terms, so such a hit has neither.
-/// A relative path as `/`-joined components: the one form the index stores, a hit
-/// returns and a model reads back into `filepath:`, `glob` and `dir`, whatever the host
-/// separator. Only normal components are joined, so a Unix name that holds a `\` keeps
-/// it. `None` for a name that is not UTF-8 or a path that is not purely relative.
+/// A relative path as `/`-joined components: the one form the index stores and a hit
+/// returns, whatever the host separator. Only normal components are joined, so a Unix
+/// name that holds a `\` keeps it. `None` for a name that is not UTF-8 or a path that is
+/// not purely relative.
 pub(crate) fn slash_join(path: &Path) -> Option<String> {
     let mut out = String::new();
     for component in path.components() {
@@ -253,9 +245,20 @@ pub(crate) fn slash_join(path: &Path) -> Option<String> {
     Some(out)
 }
 
+/// A single search result for a file.
+///
+/// Contains the path (relative to the workspace root), the relevance score, and
+/// the match detail. By default the detail is [`Line`]s carrying 1-based line
+/// numbers; when [`FileSearchOptions::snippets`] is set it is a plain-text
+/// snippet with the match wrapped in `**` instead. Both are omitted when
+/// [`FileSearchOptions::filename_only`] is true, and only one of the two is ever
+/// populated. A regex or wildcard query has no terms, so such a hit has neither.
 #[derive(Debug, Clone, Serialize)]
 pub struct FileHit {
-    /// Relative to the selected root, with `/` between components on every host.
+    /// Relative to the selected root, with `/` between components on every host. The
+    /// stored `filepath` and a `glob` are relative to the search `dir` instead, so a
+    /// hit path is a valid `filepath:` value or `glob` only when the search has no `dir` below
+    /// the root.
     pub path: String,
     pub score: f32,
     #[serde(skip_serializing_if = "Vec::is_empty")]

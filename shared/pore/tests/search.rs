@@ -1544,3 +1544,50 @@ fn a_backslash_in_a_unix_file_name_is_kept() {
     let r = search(&f.env, &req("needle")).unwrap();
     assert_eq!(hit_paths(&r), ["we\\ird/na\\me.txt"]);
 }
+
+/// Capstone r1 (BS-1): a Unix name that holds a backslash keeps it in the hit, but both
+/// the query parser and the glob syntax read `\` as an escape, so the name read back
+/// raw matches nothing and has to be written with the backslash doubled.
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_unix_name_must_be_escaped_in_a_query_and_a_glob() {
+    let name = "we\\ird/na\\me.txt";
+    let escaped = name.replace('\\', "\\\\");
+    let f = fx(&[(name, "needle backslash")]);
+    let hit = |r: Result<SearchResponse, _>| hit_paths(&r.unwrap());
+    assert!(hit(search(&f.env, &req(&format!("filepath:\"{name}\"")))).is_empty());
+    assert_eq!(
+        hit(search(&f.env, &req(&format!("filepath:\"{escaped}\"")))),
+        [name]
+    );
+    let glob = |g: &str| SearchRequest {
+        glob: vec![g.to_string()],
+        ..req("needle")
+    };
+    assert!(hit(search(&f.env, &glob(name))).is_empty());
+    assert_eq!(hit(search(&f.env, &glob(&escaped))), [name]);
+}
+
+/// Capstone r1 (AB-1, PP-1): the hit path is relative to the root, but the stored
+/// `filepath` and a `glob` are relative to the `dir` of the search, so a hit path is a
+/// query or glob value only without a `dir`; its directory part is a valid `dir`, the
+/// whole path (a file) is not.
+#[test]
+fn under_a_dir_filepath_and_glob_are_relative_to_the_dir_and_a_file_is_no_dir() {
+    let f = fx(&[("sub/a.txt", "needle one"), ("c.txt", "needle three")]);
+    let in_sub = |q: &str| hit_paths(&search(&f.env, &req_dir(q, "sub")).unwrap());
+    assert_eq!(in_sub("needle"), ["sub/a.txt"]);
+    assert_eq!(in_sub("filepath:\"a.txt\""), ["sub/a.txt"]);
+    assert!(in_sub("filepath:\"sub/a.txt\"").is_empty());
+    let glob = |g: &str| SearchRequest {
+        glob: vec![g.to_string()],
+        ..req_dir("needle", "sub")
+    };
+    assert_eq!(
+        hit_paths(&search(&f.env, &glob("a.txt")).unwrap()),
+        ["sub/a.txt"]
+    );
+    assert!(hit_paths(&search(&f.env, &glob("sub/a.txt")).unwrap()).is_empty());
+    let e = search(&f.env, &req_dir("needle", "sub/a.txt")).unwrap_err();
+    assert_eq!(e.code, Code::NotFound);
+}

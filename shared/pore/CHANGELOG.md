@@ -77,9 +77,11 @@ All notable changes to the `pore` engine crate are documented here.
   `[include]`). Round 9: the global gitignore is anchored at the selected root without a
   repository, and a test pins the anchored global rule below the repository root.
 - Hit paths are `/`-joined on every host: a hit's `path` and the stored `filepath` use `/` between
-  components (it was `sub\a.txt` on Windows), so a path read from a hit works unchanged as a
-  `filepath:` query, a `glob` and a `dir`; a Unix name holding a backslash keeps it. `FileHit.path` is
-  a `String`, and the index schema version is 2, so an existing cache is rebuilt on first use.
+  components (it was `sub\a.txt` on Windows), so with no `dir` below the root a path read from a
+  hit works unchanged as a `filepath:` query and a `glob`, and its directory part is a valid `dir`
+  (with a `dir`, `filepath:` and `glob` stay relative to it). A Unix name holding a backslash keeps
+  it in the hit; a query or glob must escape it. `FileHit.path` is a `String`, and the index schema
+  version is 2, so an existing cache is rebuilt on first use.
 
 ### Changed
 
