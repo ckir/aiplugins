@@ -1605,6 +1605,41 @@ fn a_name_with_glob_metacharacters_must_be_escaped_in_a_glob() {
     }
 }
 
+/// Capstone r3: `*`, `?` and `{` in a name are glob syntax too. Raw, `s*r.txt` and `q?.txt`
+/// also match their look-alikes and `a{b}.txt` matches nothing; escaped, each selects only
+/// itself. (`*` and `?` are not legal in a Windows file name.)
+#[cfg(unix)]
+#[test]
+fn star_question_mark_and_brace_in_a_unix_name_must_be_escaped_in_a_glob() {
+    let f = fx(&[
+        ("s*r.txt", "needle a"),
+        ("sxr.txt", "needle b"),
+        ("q?.txt", "needle c"),
+        ("qz.txt", "needle d"),
+        ("a{b}.txt", "needle e"),
+    ]);
+    let glob = |g: &str| {
+        let mut paths = hit_paths(
+            &search(
+                &f.env,
+                &SearchRequest {
+                    glob: vec![g.to_string()],
+                    ..req("needle")
+                },
+            )
+            .unwrap(),
+        );
+        paths.sort();
+        paths
+    };
+    assert_eq!(glob("s*r.txt"), ["s*r.txt", "sxr.txt"]);
+    assert_eq!(glob("s\\*r.txt"), ["s*r.txt"]);
+    assert_eq!(glob("q?.txt"), ["q?.txt", "qz.txt"]);
+    assert_eq!(glob("q\\?.txt"), ["q?.txt"]);
+    assert!(glob("a{b}.txt").is_empty());
+    assert_eq!(glob("a\\{b\\}.txt"), ["a{b}.txt"]);
+}
+
 /// Capstone r2 (CC-1): a `"` in a name ends a `filepath:` phrase; escaped it matches.
 #[cfg(unix)]
 #[test]
