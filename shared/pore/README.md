@@ -118,11 +118,12 @@ macOS.
 - A line of a hit is cut at 2000 bytes (at a character boundary) and ends in `...`.
 - A hit's `path` is relative to the selected root and joins its components with `/` on every
   host, Windows included. It is a literal name, not a pattern. With no `dir` below the root it
-  is the value for `filepath:` (inside quotes) and for a `glob` once the characters of those
-  syntaxes are escaped with `\`: `"` and `\` in a `filepath:` phrase; `\`, `*`, `?`, `[`, `]`,
-  `{`, `}` and a leading `!` in a `glob` (`[id].tsx` is the glob `\[id\].tsx`). Its directory
-  part is a valid `dir`. With a `dir`, `filepath:` and `glob` are relative to that `dir`, not to
-  the root. A Unix name holding a backslash keeps it in `path`.
+  is the value for `filepath:` (inside quotes, with `"` and `\` escaped by a `\`), and its
+  directory part is a valid `dir`; with a `dir`, `filepath:` is relative to that `dir`, not to
+  the root. A hit path is not a safe `glob`: `glob` is a gitignore-style pattern list, so a name
+  without a `/` matches at any depth (`a.txt` also selects `sub/a.txt`; `/a.txt` anchors it),
+  and `\`, `*`, `?`, `[`, `{`, a leading `#` or `!` and a trailing space are pattern syntax a
+  name can hold. A Unix name holding a backslash keeps it in `path`.
 - `aggregate` returns at most 10 buckets (tantivy's default) without saying so.
 - An orphaned jq worker keeps running if the parent process dies mid-filter. No
   parent-death signal is set on purpose, because `PR_SET_PDEATHSIG` fires when the spawning

@@ -78,11 +78,12 @@ All notable changes to the `pore` engine crate are documented here.
   repository, and a test pins the anchored global rule below the repository root.
 - Hit paths are `/`-joined on every host: a hit's `path` and the stored `filepath` use `/` between
   components (it was `sub\a.txt` on Windows). A hit path is a literal name, not a pattern: with no
-  `dir` below the root it works as a `filepath:` value and a `glob` once the characters of those
-  syntaxes are escaped with `\` (`\[id\].tsx` for `[id].tsx`), and its directory part is a valid
-  `dir`; with a `dir`, `filepath:` and `glob` stay relative to it. A Unix name holding a backslash
-  keeps it in the hit. `FileHit.path` is a `String`, and the index schema version is 2, so an
-  existing cache is rebuilt on first use.
+  `dir` below the root it works as a `filepath:` value (`"` and `\` escaped) and its directory part
+  is a valid `dir`; with a `dir`, `filepath:` stays relative to it. It is not a safe `glob`, which is
+  a gitignore-style pattern (a name without a `/` matches at any depth; `\`, `*`, `?`, `[`, `{`, a
+  leading `#` or `!` and a trailing space are syntax). A Unix name holding a backslash keeps it in
+  the hit. `FileHit.path` is a `String`, and the index schema version is 2, so an existing cache is
+  rebuilt on first use.
 
 ### Changed
 

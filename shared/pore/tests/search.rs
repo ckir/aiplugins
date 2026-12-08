@@ -1504,8 +1504,9 @@ fn hit_paths_are_slash_joined_whatever_the_host() {
     assert_eq!(v["hits"][0]["lines"][0]["number"], json!(2));
 }
 
-/// The path a hit returned (a name with no metacharacter) works as the value of `filepath:`
-/// and as a `glob`, with no `dir` below the root.
+/// The path a hit returned works as the value of `filepath:` with no `dir` below the root;
+/// one that holds a `/` is also an anchored glob (the contract promises only `filepath:`,
+/// see `a_hit_path_is_not_a_safe_glob`).
 #[test]
 fn a_returned_path_works_as_a_filepath_query_and_a_glob() {
     let f = fx(&[
@@ -1566,6 +1567,66 @@ fn a_backslash_in_a_unix_name_must_be_escaped_in_a_query_and_a_glob() {
     };
     assert!(hit(search(&f.env, &glob(name))).is_empty());
     assert_eq!(hit(search(&f.env, &glob(&escaped))), [name]);
+}
+
+/// Capstone r3 (R3-BS-1, R3-BS-3): `glob` is a gitignore-style pattern list, so a hit path is
+/// not a safe glob. A name without a `/` matches at any depth (`a.txt` also selects
+/// `sub/a.txt`; a leading `/` anchors it), and a leading `#` makes the whole line a comment
+/// (every file is returned; `\#` is the name). `filepath:` has none of these.
+#[test]
+fn a_hit_path_is_not_a_safe_glob() {
+    let f = fx(&[
+        ("#notes.txt", "needle a"),
+        ("a.txt", "needle b"),
+        ("sub/a.txt", "needle c"),
+    ]);
+    let glob = |g: &str| {
+        let mut paths = hit_paths(
+            &search(
+                &f.env,
+                &SearchRequest {
+                    glob: vec![g.to_string()],
+                    ..req("needle")
+                },
+            )
+            .unwrap(),
+        );
+        paths.sort();
+        paths
+    };
+    assert_eq!(glob("a.txt"), ["a.txt", "sub/a.txt"]);
+    assert_eq!(glob("/a.txt"), ["a.txt"]);
+    assert_eq!(glob("#notes.txt"), ["#notes.txt", "a.txt", "sub/a.txt"]);
+    assert_eq!(glob("\\#notes.txt"), ["#notes.txt"]);
+    for (name, expected) in [("a.txt", "a.txt"), ("#notes.txt", "#notes.txt")] {
+        let r = search(&f.env, &req(&format!("filepath:\"{name}\""))).unwrap();
+        assert_eq!(hit_paths(&r), [expected]);
+    }
+}
+
+/// Capstone r3 (R3-BS-2): a trailing space is stripped from a glob line unless escaped
+/// (ignore-0.4.34 src/gitignore.rs:473-475), so `trail ` matches nothing; `filepath:` keeps it.
+/// (A trailing space is not legal in a Windows file name.)
+#[cfg(unix)]
+#[test]
+fn a_trailing_space_in_a_unix_name_needs_escaping_in_a_glob() {
+    let f = fx(&[("trail ", "needle a"), ("x.txt", "needle b")]);
+    let glob = |g: &str| {
+        hit_paths(
+            &search(
+                &f.env,
+                &SearchRequest {
+                    glob: vec![g.to_string()],
+                    ..req("needle")
+                },
+            )
+            .unwrap(),
+        )
+    };
+    assert!(glob("trail ").is_empty());
+    assert_eq!(glob("trail\\ "), ["trail "]);
+    let r = search(&f.env, &req("filepath:\"trail \"")).unwrap();
+    assert_eq!(hit_paths(&r), ["trail "]);
 }
 
 /// Capstone r2 (CC-1): a hit path is a literal name, not a pattern. `[id].tsx` is a

@@ -102,4 +102,4 @@ Spec: `docs/specs/2026-10-18-opencode-ctl-mcp-design.md`. After execution comes 
 
 ## pore: hit paths use the host's path separator
 
-**Status:** IMPLEMENTED 2026-12-08 - owner chose Option C′ after an agy-first consult: hit paths and the stored `filepath` are `/`-joined on every host (`slash_join`, `shared/pore/src/file.rs`; index schema version 2; spec 5 and 14.6 amended). Open until its PR merges; the capstone of this change has not run.
+**Status:** IMPLEMENTED 2026-12-08 - owner chose Option C′ after an agy-first consult: hit paths and the stored `filepath` are `/`-joined on every host (`slash_join`, `shared/pore/src/file.rs`; index schema version 2; spec 5 and 14.6 amended). Contract narrowed by the capstone: a hit path is the value of `filepath:` and its directory part a valid `dir`; it is not a safe `glob` (gitignore-style pattern), and under a `dir` the stored `filepath` is relative to that `dir`. Open until its PR merges.
