@@ -40,6 +40,7 @@ fn colon_query_is_bad_argument_with_the_hint() {
         "quoted",
         "contents",
         "filepath",
+        "relative to the root",
     ] {
         assert!(
             err.message.contains(needle),

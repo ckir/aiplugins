@@ -1504,7 +1504,7 @@ fn hit_paths_are_slash_joined_whatever_the_host() {
     assert_eq!(v["hits"][0]["lines"][0]["number"], json!(2));
 }
 
-/// The path a hit returned works as the value of `filepath:` with no `dir` below the root;
+/// The path a hit returned works as the value of `filepath:` in every search;
 /// one that holds a `/` is also an anchored glob (the contract promises only `filepath:`,
 /// see `a_hit_path_is_not_a_safe_glob`).
 #[test]
@@ -1740,12 +1740,14 @@ fn a_quote_in_a_unix_name_must_be_escaped_in_a_filepath_phrase() {
     assert_eq!(hit_paths(&r), ["q\"uote.txt"]);
 }
 
-/// Capstone r1 (AB-1, PP-1): the hit path is relative to the root, but the stored
-/// `filepath` and a `glob` are relative to the `dir` of the search, so a hit path is a
-/// query or glob value only without a `dir`; its directory part is a valid `dir`, the
-/// whole path (a file) is not.
+/// AB-1 (owner ruling 2026-12-08, option O2): the stored `filepath` is relative to the
+/// root, also under a `dir`, so a hit path is the `filepath:` value in every search, a
+/// regex on the whole path and a negated clause see the root-relative path too, and the same
+/// file has the same path with and without a `dir`. A `glob` stays relative to the `dir` (it
+/// is a pattern list anchored at the walked directory), and the whole path of a hit (a file)
+/// is not a valid `dir`.
 #[test]
-fn under_a_dir_filepath_and_glob_are_relative_to_the_dir_and_a_file_is_no_dir() {
+fn under_a_dir_filepath_is_root_relative_and_glob_is_dir_relative_and_a_file_is_no_dir() {
     let f = fx(&[
         ("sub/a.txt", "needle one"),
         ("sub/deep/b.txt", "needle two"),
@@ -1757,11 +1759,19 @@ fn under_a_dir_filepath_and_glob_are_relative_to_the_dir_and_a_file_is_no_dir() 
         paths
     };
     assert_eq!(in_sub("needle"), ["sub/a.txt", "sub/deep/b.txt"]);
-    // A name two levels below `dir`: the stored remainder holds a `/` of its own.
-    assert_eq!(in_sub("filepath:\"deep/b.txt\""), ["sub/deep/b.txt"]);
-    assert!(in_sub("filepath:\"sub/deep/b.txt\"").is_empty());
-    assert_eq!(in_sub("filepath:\"a.txt\""), ["sub/a.txt"]);
-    assert!(in_sub("filepath:\"sub/a.txt\"").is_empty());
+    // A hit path is the `filepath:` value under the `dir` too, two levels below it as well.
+    assert_eq!(in_sub("filepath:\"sub/deep/b.txt\""), ["sub/deep/b.txt"]);
+    assert_eq!(in_sub("filepath:\"sub/a.txt\""), ["sub/a.txt"]);
+    // The dir-relative remainder is no longer the stored path.
+    assert!(in_sub("filepath:\"deep/b.txt\"").is_empty());
+    assert!(in_sub("filepath:\"a.txt\"").is_empty());
+    // A regex matches the whole root-relative path, and a negated clause excludes by it.
+    assert_eq!(in_sub("filepath:/sub\\/deep\\/.*/"), ["sub/deep/b.txt"]);
+    assert_eq!(in_sub("needle -filepath:\"sub/a.txt\""), ["sub/deep/b.txt"]);
+    // Feeding a path found without a `dir` back under a `dir` finds the same file.
+    let at_root = hit_paths(&search(&f.env, &req("filepath:\"sub/deep/b.txt\"")).unwrap());
+    assert_eq!(at_root, ["sub/deep/b.txt"]);
+    assert_eq!(in_sub(&format!("filepath:\"{}\"", at_root[0])), at_root);
     let glob = |g: &str| SearchRequest {
         glob: vec![g.to_string()],
         ..req_dir("needle", "sub")

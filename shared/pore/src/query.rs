@@ -144,8 +144,8 @@ pub fn parse_file_query(language: &LanguageRef, text: &str) -> Result<Box<dyn Qu
                 "cannot parse the query {text:?}: {e}. A `:` introduces a field name \
                  (`field:value`), so a phrase that contains `:` must be quoted, for example \
                  \"std::io::Error\". The valid fields are `contents`, `filepath` and `ext`; \
-                 `filepath` is stored whole, so a regex on it matches the entire path (relative to \
-                 `dir` when one is given)."
+                 `filepath` is stored whole, so a regex on it matches the entire path \
+                 (relative to the root, also under a `dir`)."
             ),
         )
     })

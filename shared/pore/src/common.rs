@@ -33,9 +33,9 @@ use crate::error::{Code, PoreError, Result};
 use crate::language::LanguageRef;
 
 /// Version of the index layout: the field set, the analyzer chain built by
-/// [`create_index`] and the form of the stored `filepath` (`/`-joined since 2). A
+/// [`create_index`] and the form of the stored `filepath` (`/`-joined since 2, relative to the root since 3). A
 /// change to any of them must bump it.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Files [`OpenMode::RebuildOnFailure`] never deletes when it wipes a directory.
 ///
@@ -170,7 +170,7 @@ fn open_or_create(
 }
 
 /// Deletes every regular file in `dir` except [`PRESERVED_FILES`].
-fn wipe(dir: &Path) -> Result<()> {
+pub(crate) fn wipe(dir: &Path) -> Result<()> {
     for entry in fs::read_dir(dir)?.flatten() {
         let preserved = entry
             .file_name()
@@ -553,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_version_is_two() {
-        assert_eq!(SCHEMA_VERSION, 2);
+    fn schema_version_is_three() {
+        assert_eq!(SCHEMA_VERSION, 3);
     }
 }

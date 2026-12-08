@@ -16,9 +16,9 @@
 use crate::common::create_index;
 use crate::common::write_atomic;
 use crate::common::IndexMetadata;
-use crate::common::MetadataConfig;
 use crate::common::OpenMode;
 use crate::common::METADATA_FILE;
+use crate::common::{wipe, MetadataConfig};
 use crate::error::{Code, PoreError, Result};
 use crate::language::LanguageRef;
 use crate::limits::Limits;
@@ -98,8 +98,8 @@ impl Document for PoreFileEntry {
 /// and metadata about the indexed directory. Created via [`FileIndex::open`].
 ///
 /// `root` is the canonical workspace root and `dir` the canonical directory
-/// that is indexed, inside `root`. Stored `filepath` values are relative to
-/// `dir`; the `path` of a hit is relative to `root`.
+/// that is indexed, inside `root`. Stored `filepath` values and the `path` of a hit are
+/// relative to `root`, also under a `dir`; a `glob` is relative to `dir`.
 #[derive(Debug, Clone)]
 pub struct FileIndex {
     meta: FileMetadata,
@@ -111,8 +111,6 @@ pub struct FileIndex {
     root: PathBuf,
     /// `dir` relative to `root`; empty when they are the same directory.
     dir_rel: PathBuf,
-    /// `dir_rel` in the portable form (`/`-joined); empty when `dir_rel` is.
-    dir_rel_slash: String,
     limits: Limits,
     index: Index,
     filepath: Field,
@@ -180,6 +178,13 @@ pub struct FileMetadata {
     last_update: DateTime<Utc>,
     config: FileIndexOptions,
     for_dir: PathBuf,
+    /// `for_dir` relative to the root the index was built for, `/`-joined (empty when they
+    /// are the same). The stored `filepath` holds the path relative to that root, so an index
+    /// is only valid for the root-relative position and the directory it was built at, which
+    /// `open` and `open_existing` check against `for_dir` (absent in a cache that predates
+    /// the field: read as empty).
+    #[serde(default)]
+    dir_rel: String,
 }
 
 impl MetadataConfig for FileIndexOptions {
@@ -214,6 +219,7 @@ impl FileMetadata {
                 Utc,
             ),
             for_dir: fs::canonicalize(&absolute).map_err(|e| io_error(&e, &absolute))?,
+            dir_rel: String::new(),
         })
     }
 }
@@ -255,10 +261,11 @@ pub(crate) fn slash_join(path: &Path) -> Option<String> {
 /// populated. A regex or wildcard query has no terms, so such a hit has neither.
 #[derive(Debug, Clone, Serialize)]
 pub struct FileHit {
-    /// Relative to the selected root, with `/` between components on every host. A
-    /// literal name, not a pattern: it is a `filepath:` value (with `"` and `\` escaped)
-    /// only when the search has no `dir` below the root, because the stored `filepath` is
-    /// relative to the `dir`. It is not a safe `glob`, which is a gitignore-style pattern.
+    /// Relative to the selected root, with `/` between components on every host, and
+    /// the same string the index stores as `filepath`, under a `dir` too. A literal
+    /// name, not a pattern: it is a `filepath:` value (with `"` and `\` escaped). It is
+    /// not a safe `glob`: a `glob` is a gitignore-style pattern list relative to the
+    /// `dir`, not to the root.
     pub path: String,
     pub score: f32,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -538,6 +545,40 @@ impl FileIndex {
                 format!("{} is not a directory", dir.display()),
             ));
         }
+        // The stored `filepath` is the path relative to the root, so a cache built for another
+        // root, or for another position of `dir` below it, holds paths that name other files.
+        // The check reads the recorded position whatever the configuration (a cache whose
+        // configuration differs has metadata `create_index` does not return, but documents of the
+        // same form). An index with no readable metadata has no known position either. For both,
+        // `open_existing` and a strict open refuse the cache; `open` empties it before anything
+        // can be searched, and the next update indexes the tree again.
+        let canonical_dir = fs::canonicalize(dir).map_err(|e| io_error(&e, dir))?;
+        let recorded = cache_dir
+            .and_then(|path| fs::read(path.join(METADATA_FILE)).ok())
+            .and_then(|bytes| serde_json::from_slice::<FileMetadata>(&bytes).ok());
+        let has_index = cache_dir.is_some_and(|path| path.join("meta.json").is_file());
+        let not_for_this_position = match (&recorded, mode) {
+            (Some(meta), _) => meta.dir_rel != dir_rel_slash || meta.for_dir != canonical_dir,
+            // Reported below as an index with no usable metadata.
+            (None, OpenMode::ExistingOnly) => false,
+            (None, _) => has_index,
+        };
+        if not_for_this_position {
+            match (mode, cache_dir) {
+                (OpenMode::RebuildOnFailure, Some(path)) => wipe(path)?,
+                _ => {
+                    return Err(PoreError::new(
+                        Code::IndexIncompatible,
+                        format!(
+                            "the index in {} was not built for this root and directory, or has no readable metadata",
+                            cache_dir
+                                .map(|p| p.display().to_string())
+                                .unwrap_or_default()
+                        ),
+                    ));
+                }
+            }
+        }
         let (meta_opt, index) = create_index::<FileMetadata, _, _, _, _>(
             cache_dir,
             config,
@@ -562,7 +603,11 @@ impl FileIndex {
                     ),
                 ));
             }
-            (None, _) => FileMetadata::new(config.clone(), dir)?,
+            (None, _) => {
+                let mut meta = FileMetadata::new(config.clone(), dir)?;
+                meta.dir_rel.clone_from(&dir_rel_slash);
+                meta
+            }
         };
         let field = |name: &str| {
             index
@@ -584,7 +629,6 @@ impl FileIndex {
             cache_dir,
             root: root.to_path_buf(),
             dir_rel,
-            dir_rel_slash,
             limits: limits.clone(),
             meta,
             filepath,
@@ -768,12 +812,12 @@ impl FileIndex {
                     skipped.fetch_add(1, Ordering::Relaxed);
                     return WalkState::Continue;
                 };
-                let Some(stored) = slash_join(rel_to_dir) else {
+                let rel_to_root = self.dir_rel.join(rel_to_dir);
+                let Some(stored) = slash_join(&rel_to_root) else {
                     // A name that is not UTF-8 cannot be stored or opened again.
                     skipped.fetch_add(1, Ordering::Relaxed);
                     return WalkState::Continue;
                 };
-                let rel_to_root = self.dir_rel.join(rel_to_dir);
                 let Ok(safe) = safe_open::open_regular(&self.root, &rel_to_root, max_bytes) else {
                     // Refused: treated as gone, so it stays out of the live set.
                     skipped.fetch_add(1, Ordering::Relaxed);
@@ -996,17 +1040,14 @@ impl FileIndex {
             let Some(stored) = doc.get_first(self.filepath).and_then(|v| v.as_str()) else {
                 continue;
             };
-            // `stored` is `/`-joined on every host: the native path is rebuilt from its
-            // components for the file system, and the shown path keeps the `/`.
-            let rel = self.dir_rel.join(stored.split('/').collect::<PathBuf>());
+            // `stored` is the path relative to the root, `/`-joined on every host: the native
+            // path is rebuilt from its components for the file system, and the shown path is
+            // the stored one.
+            let rel = stored.split('/').collect::<PathBuf>();
             if !safe_open::passes(&self.root, &rel, self.limits.max_file_bytes) {
                 continue;
             }
-            let shown = if self.dir_rel_slash.is_empty() {
-                stored.to_string()
-            } else {
-                format!("{}/{stored}", self.dir_rel_slash)
-            };
+            let shown = stored.to_string();
             survivors.push((DocResult { score, address }, doc, rel, shown));
             if survivors.len() > opts.limit {
                 break;
