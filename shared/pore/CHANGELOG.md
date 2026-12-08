@@ -76,6 +76,14 @@ All notable changes to the `pore` engine crate are documented here.
   the crate's reading of `core.excludesFile` misses a path with spaces, `.git/config` and
   `[include]`). Round 9: the global gitignore is anchored at the selected root without a
   repository, and a test pins the anchored global rule below the repository root.
+- Hit paths are `/`-joined on every host: a hit's `path` and the stored `filepath` use `/` between
+  components (it was `sub\a.txt` on Windows). A hit path is a literal name, not a pattern: with no
+  `dir` below the root it works as a `filepath:` value (`"` and `\` escaped) and its directory part
+  is a valid `dir`; with a `dir`, `filepath:` stays relative to it. It is not a safe `glob`, which is
+  a gitignore-style pattern (a name without a `/` matches at any depth; `\`, `*`, `?`, `[`, `{`, a
+  leading `#` or `!` and a trailing space are syntax). A Unix name holding a backslash keeps it in
+  the hit. A name with more than 8 `(` cannot be a `filepath:` query (the limit counts inside quotes). `FileHit.path` is a `String`, and the index schema version is 2, so an existing cache is
+  rebuilt on first use.
 
 ### Changed
 

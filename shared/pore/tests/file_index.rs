@@ -19,7 +19,7 @@ fn search_returns_matching_files() {
     );
     let results = search_file_index(&index, "pore", &FileSearchOptions::default());
     assert_eq!(results.len(), 1);
-    assert!(results[0].path.to_string_lossy().contains("file1.txt"));
+    assert!(results[0].path.contains("file1.txt"));
 }
 
 #[test]
@@ -558,7 +558,7 @@ fn search_in_a_subdirectory_keeps_root_relative_paths() {
 
     let hits = search_file_index(&index, "hello", &FileSearchOptions::default());
     assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].path, PathBuf::from("sub").join("x.txt"));
+    assert_eq!(hits[0].path, "sub/x.txt");
     assert!(!hits[0].lines.is_empty());
 
     #[cfg(unix)]
@@ -586,7 +586,7 @@ fn unusual_file_names_round_trip() {
     for name in names {
         let hit = hits
             .iter()
-            .find(|h| h.path == Path::new(name))
+            .find(|h| h.path == name)
             .unwrap_or_else(|| panic!("no hit for {name:?}"));
         assert!(!hit.lines.is_empty(), "{name:?} has no lines");
     }
@@ -878,11 +878,7 @@ fn one_oversize_hit_does_not_blank_the_other_hits() {
             &FileSearchOptions::default(),
         )
         .unwrap();
-    let names: Vec<String> = out
-        .hits
-        .iter()
-        .map(|h| h.path.to_string_lossy().into_owned())
-        .collect();
+    let names: Vec<String> = out.hits.iter().map(|h| h.path.clone()).collect();
     assert!(
         names.contains(&"small.txt".to_string()),
         "hits: {names:?}, truncated: {}",
@@ -916,11 +912,7 @@ fn a_hit_over_the_budget_on_its_own_is_skipped_not_fatal() {
             &FileSearchOptions::default(),
         )
         .unwrap();
-    let names: Vec<String> = out
-        .hits
-        .iter()
-        .map(|h| h.path.to_string_lossy().into_owned())
-        .collect();
+    let names: Vec<String> = out.hits.iter().map(|h| h.path.clone()).collect();
     assert_eq!(names, ["small.txt"]);
     assert!(out.truncated);
 }
