@@ -84,8 +84,8 @@ All notable changes to the `pore` engine crate are documented here.
   leading `#` or `!` and a trailing space are syntax). A Unix name holding a backslash keeps it in
   the hit. A name with more than 8 `(` cannot be a `filepath:` query (the limit counts inside quotes). `FileHit.path` is a `String`, and the index schema version is 3, so an existing cache is
   rebuilt on first use. A cache records the position of its `dir` below the root and the directory: `open_existing`
-  refuses one built for another position or another root (`index_incompatible`), and `open`
-  empties it, so the next update indexes the tree again.
+  refuses one built for another position or another root, or one with no readable metadata
+  (`index_incompatible`), and `open` empties it, so the next update indexes the tree again.
 
 ### Changed
 

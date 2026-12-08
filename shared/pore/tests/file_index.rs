@@ -646,6 +646,64 @@ fn a_mismatched_cache_is_empty_before_the_first_update() {
     assert!(hits.is_empty(), "no document of the old form: {hits:?}");
 }
 
+/// Capstone r2 (R2-CA-1): the position check does not depend on the configuration. A cache built
+/// for another position with ANOTHER glob has metadata that `create_index` does not return (the
+/// configuration differs), but its documents are still of the old form and must be emptied too.
+#[test]
+fn a_mismatched_cache_is_emptied_even_when_the_configuration_differs() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = root_of(&tmp);
+    create_test_files(
+        &root,
+        &[("a.txt", "outside needle"), ("sub/a.txt", "inside needle")],
+    );
+    let sub = fs::canonicalize(root.join("sub")).unwrap();
+    let cache = cache_of(&tmp);
+    let limits = Limits::default();
+    let txt_only = FileIndexOptions {
+        glob: vec!["*.txt".to_string()],
+        ..FileIndexOptions::default()
+    };
+
+    let mut first = FileIndex::open(&sub, &sub, Some(&cache), &txt_only, &limits).unwrap();
+    update_index(&mut first);
+    drop(first);
+
+    let default = FileIndexOptions::default();
+    let second = FileIndex::open(&root, &sub, Some(&cache), &default, &limits).unwrap();
+    let hits = search_file_index(&second, "needle", &FileSearchOptions::default());
+    assert!(hits.is_empty(), "no document of the old form: {hits:?}");
+    drop(second);
+    let err = FileIndex::open_existing(&root, &sub, &cache, &txt_only, &limits).err();
+    assert!(err.is_some(), "the old position is refused too");
+}
+
+/// Capstone r2: an index whose metadata file is gone (an interrupted first update, a deletion)
+/// has no known position, so `open` empties it too. The probe: the documents of a cache built at
+/// `(sub, sub)` were shown for `(root, sub)` as a file outside `dir`.
+#[test]
+fn an_index_without_metadata_is_emptied_by_open() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let root = root_of(&tmp);
+    create_test_files(
+        &root,
+        &[("a.txt", "outside needle"), ("sub/a.txt", "inside needle")],
+    );
+    let sub = fs::canonicalize(root.join("sub")).unwrap();
+    let cache = cache_of(&tmp);
+    let opts = FileIndexOptions::default();
+    let limits = Limits::default();
+
+    let mut first = FileIndex::open(&sub, &sub, Some(&cache), &opts, &limits).unwrap();
+    update_index(&mut first);
+    drop(first);
+    fs::remove_file(cache.join(pore::common::METADATA_FILE)).unwrap();
+
+    let second = FileIndex::open(&root, &sub, Some(&cache), &opts, &limits).unwrap();
+    let hits = search_file_index(&second, "needle", &FileSearchOptions::default());
+    assert!(hits.is_empty(), "no document of unknown position: {hits:?}");
+}
+
 /// Capstone r1 (R1-MG-1): after a mismatch an update that finds nothing to index and nothing to
 /// remove still writes the metadata, so the cache can be opened with `open_existing` afterwards
 /// (the first build was over an empty tree, so no old document exists to be removed).

@@ -545,37 +545,32 @@ impl FileIndex {
                 format!("{} is not a directory", dir.display()),
             ));
         }
-        let open_index = || {
-            create_index::<FileMetadata, _, _, _, _>(
-                cache_dir,
-                config,
-                "filepath",
-                vec!["contents".to_string()],
-                true,
-                mode,
-            )
-        };
-        let (mut meta_opt, mut index) = open_index()?;
         // The stored `filepath` is the path relative to the root, so a cache built for another
         // root, or for another position of `dir` below it, holds paths that name other files.
-        // `open_existing` and a strict open refuse it; `open` empties it before anything can
-        // be searched (a document of the old form would be looked up under the new root), and
-        // the next update indexes the tree again.
+        // The check reads the recorded position whatever the configuration (a cache whose
+        // configuration differs has metadata `create_index` does not return, but documents of the
+        // same form). An index with no readable metadata has no known position either. For both,
+        // `open_existing` and a strict open refuse the cache; `open` empties it before anything
+        // can be searched, and the next update indexes the tree again.
         let canonical_dir = fs::canonicalize(dir).map_err(|e| io_error(&e, dir))?;
-        let built_elsewhere =
-            |meta: &FileMetadata| meta.dir_rel != dir_rel_slash || meta.for_dir != canonical_dir;
-        if meta_opt.as_ref().is_some_and(built_elsewhere) {
+        let recorded = cache_dir
+            .and_then(|path| fs::read(path.join(METADATA_FILE)).ok())
+            .and_then(|bytes| serde_json::from_slice::<FileMetadata>(&bytes).ok());
+        let has_index = cache_dir.is_some_and(|path| path.join("meta.json").is_file());
+        let not_for_this_position = match (&recorded, mode) {
+            (Some(meta), _) => meta.dir_rel != dir_rel_slash || meta.for_dir != canonical_dir,
+            // Reported below as an index with no usable metadata.
+            (None, OpenMode::ExistingOnly) => false,
+            (None, _) => has_index,
+        };
+        if not_for_this_position {
             match (mode, cache_dir) {
-                (OpenMode::RebuildOnFailure, Some(path)) => {
-                    drop(index);
-                    wipe(path)?;
-                    (meta_opt, index) = open_index()?;
-                }
+                (OpenMode::RebuildOnFailure, Some(path)) => wipe(path)?,
                 _ => {
                     return Err(PoreError::new(
                         Code::IndexIncompatible,
                         format!(
-                            "the index in {} was built for another root or another position of the directory below it",
+                            "the index in {} was not built for this root and directory, or has no readable metadata",
                             cache_dir
                                 .map(|p| p.display().to_string())
                                 .unwrap_or_default()
@@ -584,6 +579,14 @@ impl FileIndex {
                 }
             }
         }
+        let (meta_opt, index) = create_index::<FileMetadata, _, _, _, _>(
+            cache_dir,
+            config,
+            "filepath",
+            vec!["contents".to_string()],
+            true,
+            mode,
+        )?;
         let meta_persisted = meta_opt.is_some();
         let meta = match (meta_opt, mode) {
             (Some(meta), _) => meta,
