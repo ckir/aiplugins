@@ -51,7 +51,7 @@ tracing-appender = "0.2"
 # process-wrap), so the lockfile carries ONE `windows`. The ported code was
 # written against 0.58; see job_object.rs and logging.rs for the two API
 # differences that cost.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_System_JobObjects",
     "Win32_System_Threading",
     "Win32_Foundation",
