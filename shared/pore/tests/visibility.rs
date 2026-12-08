@@ -399,7 +399,7 @@ fn a_walk_below_the_repository_root_applies_the_ancestor_rules() {
 /// A symlinked walk root is still confined to the real repository's rules.
 #[cfg(unix)]
 #[test]
-fn a_symlinked_walk_root_uses_the_real_repositorys_rules() {
+fn a_symlinked_walk_root_uses_the_rules_of_the_real_repository() {
     let tmp = TempDir::new().unwrap();
     let base = tmp.path().canonicalize().unwrap();
     let repo = base.join("repo");
@@ -531,7 +531,7 @@ fn a_marker_planted_at_the_selected_dir_does_not_drop_the_repository_rules() {
 /// Capstone r7, BS-1: a planted `sub/.git/info/exclude` with a `!` line must not
 /// undo the repository's own `info/exclude`.
 #[test]
-fn a_nested_info_exclude_does_not_undo_the_repositorys() {
+fn a_nested_info_exclude_does_not_undo_the_repository_one() {
     let tmp = TempDir::new().unwrap();
     let repo = tmp.path().canonicalize().unwrap();
     mkdir(&repo, ".git/info");

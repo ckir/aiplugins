@@ -304,7 +304,7 @@ pub fn narrowed_walker(
     // gitignore, which git ranks lower (the guard below drops what a global `!` line
     // would bring back; the converse over-excludes, README); below the root the ancestors'
     // `.gitignore` files and the file are applied by `AncestorIgnores`, in git's
-    // order, and ANDed with the crate's walk of the subtree.
+    // order, and combined (AND) with the crate's walk of the subtree.
     let at_root = matches!((&canonical, repo_root), (Some(root), Some(repo)) if root == repo);
     let ancestors = match (&canonical, repo_root) {
         (Some(root), Some(repo)) if root != repo => Some(AncestorIgnores::load(root, repo)),
