@@ -246,19 +246,26 @@ fn dotdot_is_refused_whatever_exists() {
     let roots = vec![canon(&root)];
     let base = canon(parent.path());
     let name = roots[0].file_name().unwrap().to_str().unwrap().to_string();
-    let existing = format!("{}/regular.txt/../{name}", base.display());
-    let missing = format!("{}/no-such-file/../{name}", base.display());
+    // Built with `join`, not `format!("{}/..")`: `base` is a `\\?\` path on Windows, where
+    // `/` is not a separator, so the text form would be one odd component, not a `..`.
+    let existing = base.join("regular.txt").join("..").join(&name);
+    let missing = base.join("no-such-file").join("..").join(&name);
+    let existing = existing.to_str().unwrap();
+    let missing = missing.to_str().unwrap();
     let mut messages = Vec::new();
     for dir in [
-        existing.as_str(),
-        missing.as_str(),
+        existing,
+        missing,
         "../regular.txt/../root",
         "../no-such/../root",
         "sub/..",
         "missing/../also-missing",
         "sub/../sub",
     ] {
-        let e = select(&roots, Some(dir)).unwrap_err();
+        let e = match select(&roots, Some(dir)) {
+            Err(e) => e,
+            Ok(selected) => panic!("`{dir}` was accepted as {selected:?}"),
+        };
         assert_eq!(e.code, Code::OutsideRoots, "{dir}");
         messages.push(e.message.replace(dir, "<dir>"));
     }

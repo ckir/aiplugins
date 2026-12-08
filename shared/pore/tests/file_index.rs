@@ -398,7 +398,6 @@ fn hit_whose_file_became_a_symlink_is_skipped_and_never_read() {
 #[cfg(unix)]
 #[test]
 fn hit_whose_file_became_a_fifo_is_skipped_without_blocking() {
-    use rustix::fs::{mkfifoat, Mode, CWD};
     use std::time::Duration;
 
     let (tmp, index) =
@@ -406,7 +405,15 @@ fn hit_whose_file_became_a_fifo_is_skipped_without_blocking() {
     assert_every_kind_hits(&index);
     let a = root_of(&tmp).join("a.txt");
     fs::remove_file(&a).unwrap();
-    mkfifoat(CWD, &a, Mode::RUSR | Mode::WUSR).unwrap();
+    // `mkfifo` rather than rustix: `mkfifoat` is not in rustix's macOS API.
+    match std::process::Command::new("mkfifo").arg(&a).status() {
+        Ok(status) if status.success() => {}
+        Ok(status) => panic!("mkfifo failed: {status}"),
+        Err(err) => {
+            eprintln!("skipping: mkfifo is not available ({err})");
+            return;
+        }
+    }
 
     let (tx, rx) = std::sync::mpsc::channel();
     let worker = index.clone();

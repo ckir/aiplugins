@@ -99,3 +99,7 @@ Spec: `docs/specs/2026-10-18-opencode-ctl-mcp-design.md`. After execution comes 
 ## pore: a boosted group that holds a negated clause still adds the negated words as lines
 
 **Status:** OPEN 2026-12-08 - `(+a -"b c")^2` reaches `positive_terms` (`shared/pore/src/location.rs:79`) as a `BoostQuery`, whose inner query is private in tantivy 0.26.2, so it falls back to `query_terms` and the words of the negated clause are added as lines to a hit (a hit lists extra lines; ranking and the hit set are unaffected). Not fixable inside `pore` without a tantivy change or a parse of the query text; documented in the README Known limitations. **Reopen if:** tantivy exposes the inner query of `BoostQuery`, or a user reports confusing lines.
+
+## pore: hit paths use the host's path separator
+
+**Status:** OPEN 2026-12-08 - on Windows a hit path is `sub\a.txt`, elsewhere `sub/a.txt` (`shared/pore/src/search.rs:130` prints the stored `Path` with `to_string_lossy`; found by the first Windows CI run of PR 1a, `tests/search.rs` `dir_subdirectory_returns_root_relative_paths`). Spec 5 says only "relative to the selected root". PR 1a keeps the host form and its test expects it. Decide before `pore-mcp-cc` ships whether tool output should always use `/` (consistent for a model across hosts; the stored path and the safe-open walk must then accept it, and a file name holding a backslash on Unix must stay as is).

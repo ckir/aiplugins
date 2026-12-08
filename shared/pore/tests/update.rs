@@ -218,10 +218,19 @@ fn symlinks_are_never_indexed_or_followed() {
 #[cfg(unix)]
 #[test]
 fn fifo_in_the_tree_does_not_block_an_update() {
-    use rustix::fs::{mkfifoat, Mode, CWD};
-
     let fx = fixture(&[("a.txt", "needle alpha"), ("b.txt", "needle beta")]);
-    mkfifoat(CWD, fx.root.join("pipe"), Mode::RUSR | Mode::WUSR).unwrap();
+    // `mkfifo` rather than rustix: `mkfifoat` is not in rustix's macOS API.
+    match std::process::Command::new("mkfifo")
+        .arg(fx.root.join("pipe"))
+        .status()
+    {
+        Ok(status) if status.success() => {}
+        Ok(status) => panic!("mkfifo failed: {status}"),
+        Err(err) => {
+            eprintln!("skipping: mkfifo is not available ({err})");
+            return;
+        }
+    }
     let mut index = fx.open();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

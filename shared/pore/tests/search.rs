@@ -434,7 +434,13 @@ fn dir_subdirectory_returns_root_relative_paths() {
     let r = search(&f.env, &req_dir("needle", "sub")).unwrap();
     let v = as_json(&r);
     assert_eq!(v["root"], s(&f.root));
-    assert_eq!(hit_paths(&r), ["sub/a.txt"]);
+    // Hit paths use the host's separator (`sub\a.txt` on Windows); ROADMAP.md tracks
+    // whether they should be normalized to `/`.
+    let expected = Path::new("sub")
+        .join("a.txt")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(hit_paths(&r), [expected]);
     assert_eq!(v["hits"][0]["lines"][0]["number"], json!(2));
     assert_eq!(v["hits"][0]["lines"][0]["text"], json!("needle here"));
 }

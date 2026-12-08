@@ -11,9 +11,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pore::visibility::{
-    ensure_visible, has_vcs_marker_at_or_above, narrowed_walker, walker, GlobFilter,
-};
+#[cfg(unix)]
+use pore::visibility::has_vcs_marker_at_or_above;
+use pore::visibility::{ensure_visible, narrowed_walker, walker, GlobFilter};
 use pore::Code;
 use tempfile::TempDir;
 
@@ -276,6 +276,10 @@ fn symlinked_root_uses_the_canonical_ancestors_for_the_marker() {
     assert_eq!(walked(&link), vec!["keep.txt"]);
 }
 
+// Unix only: the relative path climbs from the cwd to `/` and back down, which cannot
+// be written on Windows when the cwd and the temporary directory are on different
+// drives (the CI runner's are: `D:` and `C:`).
+#[cfg(unix)]
 #[test]
 fn relative_root_does_not_stat_the_cwd_as_an_ancestor() {
     // A relative root such as `../X` has the lexical ancestor `""`, which
