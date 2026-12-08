@@ -101,6 +101,12 @@ macOS.
   repository root, as git does). Case-insensitive matching is
   not enabled, so on a case-insensitive file system a rule can miss a name that differs only in
   case (not measured on Windows or macOS).
+- A boosted group that holds a negated clause, such as `(+a -"b c")^2`, still adds the negated
+  words as lines of a hit: tantivy keeps the inner query of a `BoostQuery` private, so the line
+  lookup cannot see which clauses were negated. The hit set and the ranking are not affected.
+- An edit made in the same second as an update starts can be missed on a file system with
+  coarse mtimes (FAT, exFAT, HFS+, some SMB shares) until the file is edited again (reported,
+  not reproduced; tracked in `ROADMAP.md`).
 - `truncated` can be false when a full candidate window (4 x (limit + 1), at most 1000) is
   entirely filtered out by vanished files while more matches exist. The threshold cannot
   cause it: scores are sorted, so once a candidate is at or below the threshold every later

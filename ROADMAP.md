@@ -91,3 +91,11 @@ Spec: `docs/specs/2026-10-18-opencode-ctl-mcp-design.md`. After execution comes 
 ## pore: Windows and macOS jq memory cap, gate for pore-mcp-cc
 
 **Status:** OPEN 2026-12-07 - `pore-mcp-cc` (PR 2 of the pore plugin) must not ship until Windows has a job-object memory limit through a new opt-in `proc_guard::JobObject::with_memory_limit` (the existing `JobObject::new()` stays unchanged, because `ghidra-worker-ctl` and `opencode-ctl` use it) and macOS a resident-size watch, or the owner has accepted the gap in writing (decision 8, owner ruling C, 2026-12-07). The engine in `shared/pore` runs jq in a child process, and the child's memory cap is `RLIMIT_AS` on Linux only (`shared/pore/src/jq/worker.rs`): on Windows and macOS the child has no memory bound. Measurement and the other open risks: `docs/specs/2026-12-07-pore-plugin-design.md` section 14.
+
+## pore: an edit in the same second as an update start can be missed on a coarse-mtime file system
+
+**Status:** OPEN 2026-12-08 - reported, unverified (agy, capstone round 1 of pore PR 1a; the harmful interleaving was never reproduced). `FileIndex::update` takes `started` before the walk (`shared/pore/src/file.rs:607`) and skips a file whose mtime is at or before the last update (`file.rs:756`); on a file system with 1 s or 2 s mtime granularity (FAT, exFAT, HFS+, some SMB shares) an edit made after `started` can carry a truncated mtime at or before it and is missed until the next edit. Measured on Linux only that `mtime <= Utc::now()` held in 1 of 100 immediate writes with the coarse clock. A fix to weigh: skip only when `modified < last_update` minus a two-second slack, at the cost of re-reading recent files once.
+
+## pore: a boosted group that holds a negated clause still adds the negated words as lines
+
+**Status:** OPEN 2026-12-08 - `(+a -"b c")^2` reaches `positive_terms` (`shared/pore/src/location.rs:79`) as a `BoostQuery`, whose inner query is private in tantivy 0.26.2, so it falls back to `query_terms` and the words of the negated clause are added as lines to a hit (a hit lists extra lines; ranking and the hit set are unaffected). Not fixable inside `pore` without a tantivy change or a parse of the query text; documented in the README Known limitations. **Reopen if:** tantivy exposes the inner query of `BoostQuery`, or a user reports confusing lines.
