@@ -246,12 +246,14 @@ fn dotdot_is_refused_whatever_exists() {
     let roots = vec![canon(&root)];
     let base = canon(parent.path());
     let name = roots[0].file_name().unwrap().to_str().unwrap().to_string();
-    // Built with `join`, not `format!("{}/..")`: `base` is a `\\?\` path on Windows, where
-    // `/` is not a separator, so the text form would be one odd component, not a `..`.
-    let existing = base.join("regular.txt").join("..").join(&name);
-    let missing = base.join("no-such-file").join("..").join(&name);
-    let existing = existing.to_str().unwrap();
-    let missing = missing.to_str().unwrap();
+    // Built from text with the host's separator. Not `format!("{}/..")`: `base` is a `\\?\`
+    // path on Windows, where `/` is not a separator. Not `join("..")` either: pushing `..`
+    // onto a verbatim path pops the last component, so the text would hold no `..` at all.
+    let sep = std::path::MAIN_SEPARATOR;
+    let existing = format!("{}{sep}regular.txt{sep}..{sep}{name}", base.display());
+    let missing = format!("{}{sep}no-such-file{sep}..{sep}{name}", base.display());
+    let existing = existing.as_str();
+    let missing = missing.as_str();
     let mut messages = Vec::new();
     for dir in [
         existing,
