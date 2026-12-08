@@ -579,6 +579,22 @@ fn eviction_skips_a_locked_directory() {
     drop(holder);
 }
 
+/// Capstone r10 test audit, MG-3: a cache that a reader holds (a shared lock) is not
+/// evicted: eviction takes the exclusive lock, which a shared holder refuses.
+#[test]
+fn eviction_skips_a_directory_a_reader_holds() {
+    let fx = fixture();
+    let (a, b) = (k('a'), k('b'));
+    plant(&fx.layout, &a, 1000, 300);
+    plant(&fx.layout, &b, 1000, 200);
+    let holder = Holder::spawn(&fx.layout.locks, &fx.layout.caches.join(&a), "shared");
+    let removed = evict(&fx.layout, 0, "").unwrap();
+    assert_eq!(removed, 1, "the shared holder keeps its cache");
+    assert!(fx.layout.caches.join(&a).exists());
+    assert!(!fx.layout.caches.join(&b).exists());
+    drop(holder);
+}
+
 #[test]
 fn eviction_never_removes_the_keep_key_or_a_marker_less_dir() {
     let fx = fixture();

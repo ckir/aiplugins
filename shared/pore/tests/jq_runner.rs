@@ -435,3 +435,31 @@ fn a_tighter_inherited_address_space_limit_is_kept_not_fatal() {
     let out = run_jq(&w, ".", &json!(1), &l).expect("the worker must start");
     assert_eq!(out.outputs, vec![json!(1)]);
 }
+
+/// Capstone r10 test audit, CA-1: a line that is neither an output nor a status, and an
+/// output after the status line, are protocol breaks, `jq_failed`, not a silent success.
+#[test]
+fn a_line_that_is_not_a_message_is_jq_failed() {
+    let err = run_jq(
+        &worker_mode("--test-garbage-line"),
+        ".",
+        &json!(null),
+        &limits(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, Code::JqFailed, "{err}");
+    assert!(err.message.contains("protocol"), "{err}");
+}
+
+#[test]
+fn an_output_after_the_status_line_is_jq_failed() {
+    let err = run_jq(
+        &worker_mode("--test-output-after-status"),
+        ".",
+        &json!(null),
+        &limits(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, Code::JqFailed, "{err}");
+    assert!(err.message.contains("protocol"), "{err}");
+}

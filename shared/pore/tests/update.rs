@@ -676,6 +676,55 @@ fn cancel_flag_returns_timeout() {
     assert_eq!(index.doc_count(), 0, "nothing was committed");
 }
 
+/// Capstone r10 test audit, SC-1: cancelling an update of an index that already holds
+/// documents, after it has staged new ones, commits nothing: the old documents stay
+/// searchable and the staged ones are gone; the next update finishes the job.
+#[test]
+fn cancel_of_an_update_over_a_populated_index_commits_nothing() {
+    let fx = fixture(&[("a.txt", "needle a"), ("b.txt", "needle b")]);
+    let limits = Limits {
+        walk_threads: 1,
+        ..Limits::default()
+    };
+    let mut index = fx.open_with(&FileIndexOptions::default(), &limits);
+    update_index(&mut index);
+    assert_eq!(paths(&index, "needle"), ["a.txt", "b.txt"]);
+    fs::write(fx.root.join("c1.txt"), "needle c1").unwrap();
+    fs::write(fx.root.join("c2.txt"), "needle c2").unwrap();
+    let cancel = AtomicBool::new(false);
+    // `on_file` counts every file the walk handles (four here). Raised at the last one,
+    // the walk finishes with both new files staged in the writer and the final check of
+    // the update is the one that cancels.
+    let hook = |count: usize| {
+        if count >= 4 {
+            cancel.store(true, Ordering::Release);
+        }
+    };
+    let ctl = UpdateControl {
+        rebuild: false,
+        deadline: Instant::now() + Duration::from_secs(60),
+        cancel: &cancel,
+        on_file: Some(&hook),
+        cancel_style: CancelStyle::Spec,
+    };
+    let err = update_with_control(&mut index, &ctl).expect_err("cancelled");
+    assert_eq!(err.code, Code::Timeout, "{err}");
+    drop(index);
+    let mut again = fx.open_with(&FileIndexOptions::default(), &limits);
+    assert_eq!(
+        paths(&again, "needle"),
+        ["a.txt", "b.txt"],
+        "nothing of the cancelled run was committed"
+    );
+    assert_eq!(again.doc_count(), 2);
+    let report = update_with(&mut again, false).expect("the writer lock was released");
+    assert_eq!(report.indexed, 2);
+    assert_eq!(
+        paths(&again, "needle"),
+        ["a.txt", "b.txt", "c1.txt", "c2.txt"]
+    );
+}
+
 #[test]
 fn metadata_is_written_atomically() {
     let fx = fixture(&[("a.txt", "needle a")]);

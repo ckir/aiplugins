@@ -19,6 +19,10 @@
 //!   `PORE_TEST_LEAK` is set, otherwise run as the normal worker.
 //! - `--test-stall-after-status`: read the request, write a `done` status
 //!   line, then sleep with stdout open.
+//! - `--test-garbage-line`: read the request, write a line that is neither an
+//!   output nor a status, and exit 0.
+//! - `--test-output-after-status`: read the request, write a `done` status line and
+//!   then an output line, and exit 0.
 //! - `--test-close-stdout-then-stall` (unix): the same, but stdout is closed
 //!   before the sleep, so the parent sees the end of the stream and a worker that
 //!   does not exit.
@@ -53,6 +57,23 @@ fn main() {
                 "core current={:?} maximum={:?}",
                 limit.current, limit.maximum
             );
+        }
+        Some("--test-garbage-line") => {
+            let mut request = Vec::new();
+            let _ = std::io::stdin().lock().read_to_end(&mut request);
+            let mut out = std::io::stdout().lock();
+            out.write_all(b"this is not json\n").expect("write line");
+            out.flush().expect("flush");
+            std::process::exit(0);
+        }
+        Some("--test-output-after-status") => {
+            let mut request = Vec::new();
+            let _ = std::io::stdin().lock().read_to_end(&mut request);
+            let mut out = std::io::stdout().lock();
+            out.write_all(b"{\"s\":\"done\"}\n{\"o\":1}\n")
+                .expect("write lines");
+            out.flush().expect("flush");
+            std::process::exit(0);
         }
         Some("--test-stall-after-status") => {
             let mut request = Vec::new();

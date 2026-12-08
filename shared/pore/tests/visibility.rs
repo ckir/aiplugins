@@ -631,3 +631,69 @@ fn a_fifo_commondir_does_not_block_the_walk() {
         .expect("the walk blocked on a FIFO commondir");
     assert!(got.contains(&"ok.txt".to_string()), "{got:?}");
 }
+
+/// A FIFO at `path`; `false` when `mkfifo` is not available.
+#[cfg(unix)]
+fn mkfifo(path: &Path) -> bool {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// `walked` on a thread: a walk that blocks on a FIFO fails the test instead of hanging.
+#[cfg(unix)]
+fn walked_or_hang(root: PathBuf) -> Vec<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(walked(&root));
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the walk blocked on a FIFO")
+}
+
+/// Capstone r10 test audit, MG-1: a FIFO planted as `.git` must not block the walk.
+#[cfg(unix)]
+#[test]
+fn a_fifo_dot_git_does_not_block_the_walk() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().canonicalize().unwrap().join("repo");
+    if !mkfifo(&repo.join(".git")) {
+        return;
+    }
+    write(&repo, "ok.txt", "o");
+    assert_eq!(walked_or_hang(repo), vec!["ok.txt"]);
+}
+
+/// Capstone r10 test audit, BS-1: a FIFO as `info/exclude` must not block the walk, at the
+/// repository root or below it. (A FIFO `.gitignore` in an ancestor or in the walk blocks
+/// the `ignore` crate itself, which opens the `.gitignore` of every ancestor of the walk
+/// root: the documented FIFO limitation, README.)
+#[cfg(unix)]
+#[test]
+fn a_fifo_info_exclude_does_not_block_the_walk() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().canonicalize().unwrap().join("repo");
+    if !mkfifo(&repo.join(".git/info/exclude")) {
+        return;
+    }
+    write(&repo, "ok.txt", "o");
+    write(&repo, "sub/ok.txt", "o");
+    assert_eq!(walked_or_hang(repo.clone()), vec!["ok.txt", "sub/ok.txt"]);
+    assert_eq!(walked_or_hang(repo.join("sub")), vec!["ok.txt"]);
+}
+
+/// Capstone r10 test audit, MG-4: the walk root itself is never hidden, whatever its name
+/// (a checkout in `.worktree`, a selected `dir` of `.config`). Defense in depth: the
+/// `entry.depth() > 0` guard in `is_hidden_entry` is not alone, because the `ignore`
+/// crate does not apply the entry filter to the root, so a mutant that drops the guard
+/// stays green; this pins the behaviour for the day either layer changes.
+#[test]
+fn a_walk_root_with_a_hidden_name_is_walked() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join(".worktree");
+    write(&root, "ok.txt", "o");
+    write(&root, ".hidden.txt", "h");
+    assert_eq!(walked(&root), vec!["ok.txt"]);
+}

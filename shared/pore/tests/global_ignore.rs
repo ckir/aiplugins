@@ -121,3 +121,24 @@ fn without_a_repository_a_global_rule_is_anchored_at_the_selected_root() {
         .collect();
     assert_eq!(got, vec!["ok.txt"]);
 }
+
+/// Capstone r10 test audit, MG-2: the root guard works through a symlinked root: a global
+/// `!` line does not bring back a file `info/exclude` ignores.
+#[test]
+fn the_root_guard_works_through_a_symlinked_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let home = base.join("home");
+    write(&home.join("xdg/git/ignore"), "!secret.txt\n");
+    std::env::set_var("HOME", &home);
+    std::env::set_var("XDG_CONFIG_HOME", home.join("xdg"));
+    let repo = base.join("repo");
+    fs::create_dir_all(repo.join(".git/info")).unwrap();
+    // Anchored: only a matcher rooted at the root as spelled matches `link/secret.txt`.
+    write(&repo.join(".git/info/exclude"), "/secret.txt\n");
+    write(&repo.join("secret.txt"), "s");
+    write(&repo.join("ok.txt"), "o");
+    std::os::unix::fs::symlink(&repo, base.join("link")).unwrap();
+    assert_eq!(walked(&repo), vec!["ok.txt"]);
+    assert_eq!(walked(&base.join("link")), vec!["ok.txt"]);
+}

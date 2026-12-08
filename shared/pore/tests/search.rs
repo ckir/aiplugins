@@ -1448,3 +1448,34 @@ fn a_marker_planted_at_dir_does_not_drop_the_repository_rules() {
         );
     }
 }
+
+/// Capstone r10 test audit, PP-1: `snippets: true` reaches the index through `search`:
+/// a hit carries a snippet, not matching lines.
+#[test]
+fn snippets_true_returns_a_snippet_instead_of_lines() {
+    let f = fx(&[("a.txt", "one\nthe needle is here\nthree\n")]);
+    let plain = search(&f.env, &req("needle")).unwrap();
+    assert!(
+        as_json(&plain)["hits"][0].get("snippet").is_none(),
+        "{:?}",
+        as_json(&plain)
+    );
+    assert!(as_json(&plain)["hits"][0]["lines"][0]["text"].is_string());
+    let request = SearchRequest {
+        snippets: true,
+        ..req("needle")
+    };
+    let r = search(&f.env, &request).unwrap();
+    let hit = &as_json(&r)["hits"][0];
+    assert!(
+        hit["snippet"]
+            .as_str()
+            .is_some_and(|s| s.contains("needle")),
+        "{hit}"
+    );
+    assert!(
+        hit.get("lines")
+            .is_none_or(|l| l.as_array().is_none_or(|a| a.is_empty())),
+        "{hit}"
+    );
+}
