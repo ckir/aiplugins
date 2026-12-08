@@ -1695,7 +1695,7 @@ fn a_name_with_glob_metacharacters_must_be_escaped_in_a_glob() {
 }
 
 /// Capstone r3: `*`, `?` and `{` in a name are glob syntax too. Raw, `s*r.txt` and `q?.txt`
-/// also match their look-alikes and `a{b}.txt` matches nothing; escaped, each selects only
+/// also match other files with a similar name and `a{b}.txt` matches nothing; escaped, each selects only
 /// itself. (`*` and `?` are not legal in a Windows file name.)
 #[cfg(unix)]
 #[test]
