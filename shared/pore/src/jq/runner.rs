@@ -196,8 +196,10 @@ pub fn run_jq_with_child(
     };
     let pid = child.id();
     #[cfg(windows)]
-    let _job = match proc_guard::JobObject::with_memory_limit(limits.memory_bytes)
-        .and_then(|job| job.assign(&child).map(|()| job))
+    let _job = match proc_guard::JobObject::with_memory_limit(
+        usize::try_from(limits.memory_bytes).unwrap_or(usize::MAX),
+    )
+    .and_then(|job| job.assign(&child).map(|()| job))
     {
         Ok(job) => job,
         Err(e) => {
@@ -228,27 +230,18 @@ struct MacosRssWatch {
 
 #[cfg(target_os = "macos")]
 impl MacosRssWatch {
-    fn spawn(pid: u32, limit_bytes: usize) -> Self {
+    fn spawn(pid: u32, limit_bytes: u64) -> Self {
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_flag = std::sync::Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
-            let limit_kb = (limit_bytes / 1024) as u64;
+            let limit_kb = limit_bytes / 1024;
+            let pid_str = pid.to_string();
             while !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
-                if let Ok(out) = Command::new("ps")
-                    .args(["-o", "rss=", "-p", &pid.to_string()])
-                    .output()
-                {
-                    if let Ok(s) = std::str::from_utf8(&out.stdout) {
-                        if let Ok(rss_kb) = s.trim().parse::<u64>() {
-                            if rss_kb > limit_kb {
-                                let _ =
-                                    Command::new("kill").args(["-9", &pid.to_string()]).status();
-                                break;
-                            }
-                        }
-                    }
+                if read_rss_kb(&pid_str).is_some_and(|kb| kb > limit_kb) {
+                    let _ = Command::new("/bin/kill").args(["-9", &pid_str]).status();
+                    break;
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(25));
             }
         });
         Self {
@@ -263,6 +256,15 @@ impl MacosRssWatch {
             let _ = h.join();
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn read_rss_kb(pid_str: &str) -> Option<u64> {
+    let out = Command::new("/bin/ps")
+        .args(["-o", "rss=", "-p", pid_str])
+        .output()
+        .ok()?;
+    std::str::from_utf8(&out.stdout).ok()?.trim().parse().ok()
 }
 
 /// How the exchange ended, before it is mapped to a result.
