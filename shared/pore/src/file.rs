@@ -683,15 +683,16 @@ impl FileIndex {
 
         // Read before the walk: a path with no document is changed whatever its
         // mtime says (a rename or a file that arrives with an old mtime).
-        let indexed_paths = match self.indexed_paths() {
-            Ok(paths) => paths,
+        let (searcher, indexed_docs) = match self.indexed_docs() {
+            Ok(docs) => docs,
             Err(e) => {
                 abandon(writer, style);
                 return Err(e);
             }
         };
 
-        let outcome = self.walk_and_write(ctl, &walk_dir, filter, &writer, &indexed_paths);
+        let outcome =
+            self.walk_and_write(ctl, &walk_dir, filter, &writer, &searcher, &indexed_docs);
         let (live, mut report) = match outcome {
             Ok(done) => done,
             Err(e) => {
@@ -700,7 +701,7 @@ impl FileIndex {
             }
         };
 
-        let removed = match self.remove_stale(&writer, &indexed_paths, &live) {
+        let removed = match self.remove_stale(&writer, &indexed_docs, &live) {
             Ok(removed) => removed,
             Err(e) => {
                 abandon(writer, style);
@@ -748,7 +749,8 @@ impl FileIndex {
         walk_dir: &Path,
         filter: visibility::GlobFilter,
         writer: &IndexWriter<PoreFileEntry>,
-        indexed_paths: &HashSet<String>,
+        searcher: &tantivy::Searcher,
+        indexed_docs: &HashMap<String, tantivy::DocAddress>,
     ) -> Result<(HashSet<String>, UpdateReport)> {
         let builder = visibility::narrowed_walker(
             &self.root,
@@ -776,6 +778,12 @@ impl FileIndex {
             stop.store(true, Ordering::Release);
         };
         let last_update = self.meta.last_update;
+        // A coarse-mtime filesystem (1s or 2s granularity) can truncate an edit made
+        // right after `started` down to or before `last_update`. Skip strictly older
+        // files by mtime alone, and verify stored contents inside the 2s boundary window.
+        let skip_before = last_update
+            .checked_sub_signed(chrono::Duration::seconds(2))
+            .unwrap_or(DateTime::<Utc>::MIN_UTC);
         let max_files = self.limits.max_files;
         let max_bytes = self.limits.max_file_bytes;
 
@@ -828,7 +836,8 @@ impl FileIndex {
                     return WalkState::Continue;
                 };
                 let modified: DateTime<Utc> = modified.into();
-                if !ctl.rebuild && modified <= last_update && indexed_paths.contains(&stored) {
+                let existing_addr = indexed_docs.get(&stored).copied();
+                if !ctl.rebuild && modified < skip_before && existing_addr.is_some() {
                     if let Ok(mut set) = live.lock() {
                         set.insert(stored);
                     }
@@ -847,6 +856,20 @@ impl FileIndex {
                     skipped.fetch_add(1, Ordering::Relaxed);
                     return WalkState::Continue;
                 };
+                if !ctl.rebuild && modified <= last_update {
+                    if let Some(addr) = existing_addr {
+                        if let Ok(stored_doc) = searcher.doc::<tantivy::TantivyDocument>(addr) {
+                            if stored_doc.get_first(self.contents).and_then(|v| v.as_str())
+                                == Some(text.as_str())
+                            {
+                                if let Ok(mut set) = live.lock() {
+                                    set.insert(stored);
+                                }
+                                return WalkState::Continue;
+                            }
+                        }
+                    }
+                }
                 let ext = rel_to_dir
                     .extension()
                     .unwrap_or_default()
@@ -892,20 +915,20 @@ impl FileIndex {
         ))
     }
 
-    /// The path of every document of the committed index.
-    fn indexed_paths(&self) -> Result<HashSet<String>> {
+    /// A searcher on the last commit and the document address of every indexed path.
+    fn indexed_docs(&self) -> Result<(tantivy::Searcher, HashMap<String, tantivy::DocAddress>)> {
         let searcher = self.manual_reader()?.searcher();
         let addresses = searcher
             .search(&AllQuery, &DocSetCollector)
             .map_err(internal)?;
-        let mut paths: HashSet<String> = HashSet::new();
+        let mut docs: HashMap<String, tantivy::DocAddress> = HashMap::new();
         for address in addresses {
             let doc: tantivy::TantivyDocument = searcher.doc(address).map_err(internal)?;
             if let Some(path) = doc.get_first(self.filepath).and_then(|v| v.as_str()) {
-                paths.insert(path.to_string());
+                docs.insert(path.to_string(), address);
             }
         }
-        Ok(paths)
+        Ok((searcher, docs))
     }
 
     /// Deletes the document of every path in `indexed` that is not in `live` and
@@ -913,10 +936,10 @@ impl FileIndex {
     fn remove_stale(
         &self,
         writer: &IndexWriter<PoreFileEntry>,
-        indexed: &HashSet<String>,
+        indexed: &HashMap<String, tantivy::DocAddress>,
         live: &HashSet<String>,
     ) -> Result<usize> {
-        let stale: Vec<&String> = indexed.iter().filter(|p| !live.contains(*p)).collect();
+        let stale: Vec<&String> = indexed.keys().filter(|p| !live.contains(*p)).collect();
         for path in &stale {
             writer.delete_term(Term::from_field_text(self.filepath, path));
         }

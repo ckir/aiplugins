@@ -1253,3 +1253,36 @@ fn a_whitelist_line_does_not_index_hidden_files() {
     update_index(&mut index);
     assert_eq!(paths(&index, "needle"), ["ok.txt"]);
 }
+
+#[test]
+fn coarse_mtime_edit_in_boundary_window_is_reindexed() {
+    let fx = fixture(&[
+        ("same_sec.txt", "alpha old"),
+        ("unchanged.txt", "beta stay"),
+        ("older.txt", "gamma old"),
+    ]);
+    let mut index = fx.open();
+    let first = update_index(&mut index);
+    assert_eq!(first.indexed, 3, "{first:?}");
+    let last: SystemTime = index.last_update().into();
+
+    // Edit same_sec.txt with the same byte length and clamp its mtime to 1s
+    // before last_update, simulating a coarse 1s/2s filesystem tick.
+    let same_sec = fx.root.join("same_sec.txt");
+    fs::write(&same_sec, "alpha new").unwrap();
+    set_mtime(&same_sec, last - Duration::from_secs(1));
+
+    // Unchanged file inside the 2s window must not be re-indexed.
+    set_mtime(&fx.root.join("unchanged.txt"), last);
+
+    // Older file outside the 2s window is skipped by mtime alone even if edited.
+    let older = fx.root.join("older.txt");
+    fs::write(&older, "gamma new").unwrap();
+    set_mtime(&older, last - Duration::from_secs(5));
+
+    let second = update_index(&mut index);
+    assert_eq!(second.indexed, 1, "only same_sec.txt: {second:?}");
+    assert_eq!(paths(&index, "new"), ["same_sec.txt"]);
+    assert!(paths(&index, "old").contains(&"older.txt".to_string()));
+    assert!(!paths(&index, "old").contains(&"same_sec.txt".to_string()));
+}

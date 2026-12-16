@@ -94,7 +94,7 @@ Spec: `docs/specs/2026-10-18-opencode-ctl-mcp-design.md`. After execution comes 
 
 ## pore: an edit in the same second as an update start can be missed on a coarse-mtime file system
 
-**Status:** OPEN 2026-12-08 - reported, unverified (agy, capstone round 1 of pore PR 1a; the harmful interleaving was never reproduced). `FileIndex::update` takes `started` before the walk (`shared/pore/src/file.rs:607`) and skips a file whose mtime is at or before the last update (`file.rs:756`); on a file system with 1 s or 2 s mtime granularity (FAT, exFAT, HFS+, some SMB shares) an edit made after `started` can carry a truncated mtime at or before it and is missed until the next edit. Measured on Linux only that `mtime <= Utc::now()` held in 1 of 100 immediate writes with the coarse clock. A fix to weigh: skip only when `modified < last_update` minus a two-second slack, at the cost of re-reading recent files once.
+**Status:** IMPLEMENTED 2026-12-16 - `FileIndex::update` now skips strictly by mtime only when `modified < last_update - 2s`, and verifies files inside `[last_update - 2s, last_update]` against their stored `contents` in Tantivy (`shared/pore/src/file.rs`), catching coarse-mtime edits without re-indexing unchanged recent files or bumping `SCHEMA_VERSION`.
 
 ## pore: a boosted group that holds a negated clause still adds the negated words as lines
 
