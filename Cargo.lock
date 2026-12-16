@@ -1275,6 +1275,7 @@ dependencies = [
  "jaq-core",
  "jaq-json",
  "jaq-std",
+ "proc-guard",
  "rustix",
  "serde",
  "serde_json",

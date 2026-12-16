@@ -31,6 +31,9 @@ jaq-json = { version = "2", features = ["serde"] }
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 
+[target.'cfg(windows)'.dependencies]
+proc-guard = { path = "../proc-guard" }
+
 [[bin]]
 name = "pore-jq-worker"
 path = "tests/bin/jq_worker.rs"

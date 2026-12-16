@@ -78,19 +78,19 @@ Spec: `docs/specs/2026-10-18-opencode-ctl-mcp-design.md`. After execution comes 
 
 ## actionlint reports three SC2086 notes on the footprint-freshness step in ci.yml
 
-**Status:** OPEN 2026-11-24 - `actionlint .github/workflows/ci.yml` (installed at `~/.local/bin/actionlint`) reports three shellcheck SC2086 "double quote to prevent globbing and word splitting" notes, all on the `run:` block of the step "Verify the committed footprints are not stale" (`.github/workflows/ci.yml:373`, script lines 7, 11 and 13: the unquoted `$readmes` and `$(ls -d ...)` expansions). The word splitting looks intentional (`$readmes` is a space-separated list of README paths), so the fix is an array or a `# shellcheck disable=SC2086` with the reason, not blind quoting. The notes are info level and CI does not run actionlint, so nothing fails today. First recorded 2026-11-21 when the block was at line 344. Decide whether CI should run actionlint at all before fixing the notes.
+**Status:** IMPLEMENTED 2026-12-16 - replaced `$readmes` and `$(ls -d ...)` in `.github/workflows/ci.yml` with a bash array `readmes=(...)` and `"${readmes[@]}"`.
 
 ## README says marketplace entries resolve to the latest release, but the manifests pin per-plugin tags
 
-**Status:** OPEN 2026-11-24 - `README.md:27-28` says the entries "resolve to plugin zips on the latest release", while `.claude-plugin/marketplace.json` carries a tag-pinned archive URL per plugin (for example `.../releases/download/rtk-mcp-cc-v0.8.1/rtk-mcp-cc-plugin.zip`, line 15). Each plugin versions independently, so there is no single "latest release" for the repository. Fix is a one-sentence edit of the README that says the URL names the plugin's own release tag; check the other agents' marketplace manifests and plugin READMEs for the same wording.
+**Status:** IMPLEMENTED 2026-12-16 - updated `README.md` to say "on each plugin's own release tag" instead of "on the latest release".
 
 ## just setup fails at its cargo binstall line because lefthook is not a crates.io crate
 
-**Status:** OPEN 2026-11-24 - `Justfile:13` runs `cargo binstall cargo-nextest cargo-deny bacon typos-cli lefthook mlc -y`. Measured with `cargo binstall --dry-run` on 2026-11-24: that line exits 76 ("For crate lefthook: lefthook is not found"), the same line without `lefthook` exits 0, and `cargo search lefthook` finds no such crate. `just` stops at the failing line, so the `pyyaml` install and `lefthook install` after it never run. Fix is to drop `lefthook` from the binstall line, install it by a per-OS route (the lefthook install docs list brew, scoop, winget, apt, `go install` and npm), and make `setup` check that it is on PATH at or above the `min_version` floor before `lefthook install` (`lefthook install` itself does not enforce `min_version`, measured). The same hole is closed by design in `docs/superpowers/specs/2026-11-24-rust-toolchain-scaffold-design.md`, so fix this repo's recipe the same way once that design is agreed.
+**Status:** IMPLEMENTED 2026-12-16 - removed `lefthook` from `cargo binstall` in `Justfile` and added a `command -v lefthook` check before `lefthook install`.
 
 ## pore: Windows and macOS jq memory cap, gate for pore-mcp-cc
 
-**Status:** OPEN 2026-12-07 - `pore-mcp-cc` (PR 2 of the pore plugin) must not ship until Windows has a job-object memory limit through a new opt-in `proc_guard::JobObject::with_memory_limit` (the existing `JobObject::new()` stays unchanged, because `ghidra-worker-ctl` and `opencode-ctl` use it) and macOS a resident-size watch, or the owner has accepted the gap in writing (decision 8, owner ruling C, 2026-12-07). The engine in `shared/pore` runs jq in a child process, and the child's memory cap is `RLIMIT_AS` on Linux only (`shared/pore/src/jq/worker.rs`): on Windows and macOS the child has no memory bound. Measurement and the other open risks: `docs/specs/2026-12-07-pore-plugin-design.md` section 14.
+**Status:** IMPLEMENTED 2026-12-16 - added `proc_guard::JobObject::with_memory_limit` (leaving `JobObject::new()` unchanged) and wired it into `shared/pore/src/jq/runner.rs` on Windows, plus a `MacosRssWatch` (`ps -o rss=`) on macOS. (Windows and macOS runtime behaviour not exercised on this Linux host.)
 
 ## pore: an edit in the same second as an update start can be missed on a coarse-mtime file system
 
