@@ -10,15 +10,15 @@ Spec: `docs/specs/2026-10-18-opencode-ctl-mcp-design.md`. After execution comes 
 
 ## opencode-ctl-mcp: six open items for the owner
 
-**Status:** OPEN 2026-10-19 - plan section "Open items for the owner" (plan shape, baked wrapper password, relative command in `opencode.jsonc`, `serve` surviving a log failure, tools the owner may cut, spec corrections); item 6 now also declares rule (0) precedence, the `IO_ERROR` spawn arm and `UNKNOWN_OPERATION` for a snapshot-only id.
+**Status:** CLOSED-BY-RULING 2026-12-16 - owner accepts the shipped v0.2.x behaviour (all 20 tools, `0700` wrapper password export, relative `opencode.jsonc` with `INSTALL.md` rewrite, `serve` surviving log open failures, and the plan's measured v2.0.32 decisions).
 
 ## opencode-ctl-mcp: patch the spec's measured corrections
 
-**Status:** OPEN 2026-10-19 - the spec still says the CLI prints `ECONNREFUSED`, names `SyntheticConflictError` as a wire tag, and describes message `parts`; the plan builds to the v2.0.32 behaviour (plan decisions 19-23). One-line cited edits, or leave the plan as the record.
+**Status:** CLOSED-BY-RULING 2026-12-16 - owner ruled to leave the plan (`docs/superpowers/plans/2026-10-18-opencode-ctl-mcp.md`, decisions 19-24) as the authoritative record rather than patching old spec prose.
 
 ## opencode-ctl-mcp: spec tension on a released parked prompt
 
-**Status:** OPEN 2026-10-19 - spec 486-492 says the first idle marker after the anchor's stored time is the anchor's own turn "in every case", yet also that a failed busy turn lets a successor run the queued item "with its own later marker"; a wait whose parked item is released mid-slice can return `failed` for the earlier turn. Needs a live reproduction (Task 25 or the capstone) and an owner reading.
+**Status:** CLOSED-BY-RULING 2026-12-16 - keep the shipped rule ("first idle marker after the anchor is the anchor's own turn"). **Reopen if:** a live reproduction shows a failed busy turn + queued prompt returning `failed` incorrectly.
 
 ## opencode-ctl-mcp: does the Windows job object kill an auto-started service
 
@@ -26,7 +26,7 @@ Spec: `docs/specs/2026-10-18-opencode-ctl-mcp-design.md`. After execution comes 
 
 ## opencode-ctl-mcp: npm `opencode.cmd` shim cannot be launched by the wrapper
 
-**Status:** OPEN 2026-10-19 - product gap recorded in the plan's Stand-downs (round 13): a Windows install through npm exposes `opencode.cmd`, which the launcher's binary resolution does not handle.
+**Status:** SHIPPED 2026-12-16 - implemented in `9bef438` (`shared/opencode-ctl/src/transport/cli.rs`, `npm_shim_exe` in `resolve_binary`), resolving `opencode.cmd` to the underlying `node_modules/@opencode/cli/bin/opencode.exe` directly without `cmd.exe`.
 
 ## aiplugins-devtools: capstone and test-audit
 
@@ -54,11 +54,11 @@ Spec: `docs/specs/2026-10-18-opencode-ctl-mcp-design.md`. After execution comes 
 
 ## release-please: a release PR goes stale behind main and is not rebuilt
 
-**Status:** OPEN 2026-11-03 - release-please re-pushes its branch only when the PR body changes (v17.6.0 `src/manifest.ts:1094-1100`), so a release PR stays based on an old main and merges conflict with feature branches that touched the same generated files; a conflicted PR gets no `pull_request` workflows, so `release-refresh` cannot repair it. Measured on #129 (2026-11-02): fixed by `gh pr update-branch`, which needs the owner's say-so before a release merge. The footprint stamp removal (#133) removed the main conflict source; the merge-flow spec `docs/specs/2026-11-02-merge-flow.md` (M2/M3) covers the rest. Decide whether the leftover cases warrant automation there.
+**Status:** CLOSED-BY-RULING 2026-12-16 - keep manual `gh pr update-branch` before merging a release PR; `#133` removed the main footprint-stamp conflict source and `docs/specs/2026-11-02-merge-flow.md` declined extra token-bearing branch-update automation.
 
 ## repo-tasks-mcp: overlap of todov2-opencode with OpenCode's built-in todowrite
 
-**Status:** OPEN 2026-11-18 - OpenCode 2.3.0 ships a built-in `todowrite` again as an opt-in (`{ "experimental": { "todo": true } }`, `packages/core/src/tool/plugin/todo.ts`, `CHANGELOG.md:1244` at the installed tag; spec `docs/superpowers/specs/2026-11-18-repo-tasks-design.md` 15.4), under the same tool name `opencode/plugins/todov2-opencode` registers. The repo-tasks work leaves the plugin untouched (spec 12); the owner rules whether to keep it, make it yield when the built-in is on, or retire it.
+**Status:** CLOSED-BY-RULING 2026-12-16 - keep `todov2-opencode` untouched and document in `opencode/plugins/todov2-opencode/README.md` to leave OpenCode's experimental `todo` flag disabled alongside it. **Reopen if:** OpenCode promotes built-in `todowrite` to enabled by default.
 
 ## Qwen PowerShell installer rejects repo-tasks-mcp-qwen
 
@@ -98,7 +98,7 @@ Spec: `docs/specs/2026-10-18-opencode-ctl-mcp-design.md`. After execution comes 
 
 ## pore: a boosted group that holds a negated clause still adds the negated words as lines
 
-**Status:** OPEN 2026-12-08 - `(+a -"b c")^2` reaches `positive_terms` (`shared/pore/src/location.rs:79`) as a `BoostQuery`, whose inner query is private in tantivy 0.26.2, so it falls back to `query_terms` and the words of the negated clause are added as lines to a hit (a hit lists extra lines; ranking and the hit set are unaffected). Not fixable inside `pore` without a tantivy change or a parse of the query text; documented in the README Known limitations. **Reopen if:** tantivy exposes the inner query of `BoostQuery`, or a user reports confusing lines.
+**Status:** CLOSED-BY-RULING 2026-12-16 - keep the documented Known Limitation; not fixable inside `pore` without a tantivy change or a parallel query parser, and ranking/hit sets are unaffected. **Reopen if:** tantivy exposes the inner query of `BoostQuery`, or a user reports confusing lines.
 
 ## pore: hit paths use the host's path separator
 
