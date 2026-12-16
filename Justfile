@@ -10,10 +10,11 @@ setup:
     @echo "Installing cargo-binstall..."
     cargo install cargo-binstall
     @echo "Installing dev tools..."
-    cargo binstall cargo-nextest cargo-deny bacon typos-cli lefthook mlc -y
+    cargo binstall cargo-nextest cargo-deny bacon typos-cli mlc -y
     @echo "Installing PyYAML (skills-release-wiring check)..."
     python3 -m pip install --user pyyaml
     @echo "Installing git hooks..."
+    command -v lefthook >/dev/null 2>&1 || { echo "lefthook not found on PATH; install via brew, scoop, winget, apt, go install, or npm" >&2; exit 1; }
     lefthook install
 
 # Format all Rust code

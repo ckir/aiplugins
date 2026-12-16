@@ -25,7 +25,7 @@ declares the marketplace, so `claude plugin install` resolves it already.
 
 Each plugin's own README then carries its `claude plugin install` line, along
 with the prerequisites that plugin needs. The entries resolve to plugin zips on
-the latest release that already contain the binaries for Windows x64 plus Linux
+each plugin's own release tag that already contain the binaries for Windows x64 plus Linux
 and macOS on x86_64 and aarch64, so nothing is cloned, built, or compiled at
 install time. The Antigravity and Qwen plugins install through their own agents'
 mechanisms — again, see their READMEs.

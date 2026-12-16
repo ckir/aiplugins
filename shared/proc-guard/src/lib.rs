@@ -22,7 +22,7 @@ mod windows_imp {
     use windows::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
         SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
     };
 
     pub struct JobObject {
@@ -40,11 +40,30 @@ mod windows_imp {
 
     impl JobObject {
         pub fn new() -> io::Result<Self> {
+            Self::create_with_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, None)
+        }
+
+        /// Create a job object that kills on close and caps each assigned process's committed
+        /// memory to `memory_bytes`.
+        pub fn with_memory_limit(memory_bytes: usize) -> io::Result<Self> {
+            Self::create_with_limits(
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+                Some(memory_bytes),
+            )
+        }
+
+        fn create_with_limits(
+            flags: JOB_OBJECT_LIMIT,
+            memory_bytes: Option<usize>,
+        ) -> io::Result<Self> {
             // SAFETY: CreateJobObjectW with null args creates an unnamed job; we own the handle.
             let handle = unsafe { CreateJobObjectW(None, None) }
                 .map_err(|e| io::Error::other(format!("CreateJobObjectW: {e}")))?;
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            info.BasicLimitInformation.LimitFlags = flags;
+            if let Some(limit) = memory_bytes {
+                info.ProcessMemoryLimit = limit;
+            }
             // SAFETY: `info` outlives the call; size matches the info class.
             unsafe {
                 SetInformationJobObject(

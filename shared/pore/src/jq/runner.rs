@@ -195,7 +195,76 @@ pub fn run_jq_with_child(
         }
     };
     let pid = child.id();
-    (drive(&mut child, request, deadline, limits), Some(pid))
+    #[cfg(windows)]
+    let _job = match proc_guard::JobObject::with_memory_limit(
+        usize::try_from(limits.memory_bytes).unwrap_or(usize::MAX),
+    )
+    .and_then(|job| job.assign(&child).map(|()| job))
+    {
+        Ok(job) => job,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return (
+                Err(PoreError::new(
+                    Code::Internal,
+                    format!("the jq worker memory limit could not be applied: {e}"),
+                )),
+                Some(pid),
+            );
+        }
+    };
+    #[cfg(target_os = "macos")]
+    let macos_watch = MacosRssWatch::spawn(pid, limits.memory_bytes);
+    let outcome = drive(&mut child, request, deadline, limits);
+    #[cfg(target_os = "macos")]
+    macos_watch.stop();
+    (outcome, Some(pid))
+}
+
+#[cfg(target_os = "macos")]
+struct MacosRssWatch {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(target_os = "macos")]
+impl MacosRssWatch {
+    fn spawn(pid: u32, limit_bytes: u64) -> Self {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag = std::sync::Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let limit_kb = limit_bytes / 1024;
+            let pid_str = pid.to_string();
+            while !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                if read_rss_kb(&pid_str).is_some_and(|kb| kb > limit_kb) {
+                    let _ = Command::new("/bin/kill").args(["-9", &pid_str]).status();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        });
+        Self {
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn stop(mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn read_rss_kb(pid_str: &str) -> Option<u64> {
+    let out = Command::new("/bin/ps")
+        .args(["-o", "rss=", "-p", pid_str])
+        .output()
+        .ok()?;
+    std::str::from_utf8(&out.stdout).ok()?.trim().parse().ok()
 }
 
 /// How the exchange ended, before it is mapped to a result.

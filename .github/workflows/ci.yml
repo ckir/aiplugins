@@ -429,14 +429,14 @@ jobs:
           # by git, because a README is mostly hand-written prose with one
           # generated region in it — see the Justfile for why that distinction
           # matters locally.
-          readmes="README.md $(ls -d claude-code/plugins/*/README.md opencode/plugins/*/README.md antigravity/plugins/*/README.md)"
-          before=$(md5sum $readmes)
+          readmes=(README.md claude-code/plugins/*/README.md opencode/plugins/*/README.md antigravity/plugins/*/README.md)
+          before=$(md5sum "${readmes[@]}")
 
           just footprint-regen
 
-          if [ "$before" != "$(md5sum $readmes)" ]; then
+          if [ "$before" != "$(md5sum "${readmes[@]}")" ]; then
             echo "::error::A published footprint region is stale. Run 'just footprint-regen' and commit the regenerated README."
-            git --no-pager diff -- $readmes
+            git --no-pager diff -- "${readmes[@]}"
             exit 1
           fi
           # Two checks. `git diff` alone cannot see an UNTRACKED file, so a new
