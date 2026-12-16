@@ -9,7 +9,7 @@
   "qwen/plugins/repo-tasks-mcp-qwen": "0.3.0",
   "opencode/plugins/rtk-mcp-opencode": "0.10.1",
   "opencode/plugins/re-ghidra-mcp-opencode": "0.10.1",
-  "opencode/plugins/todov2-opencode": "0.6.1",
+  "opencode/plugins/todov2-opencode": "0.7.0",
   "antigravity/plugins/rtk-mcp-agy": "0.9.1",
   "antigravity/plugins/re-ghidra-mcp-agy": "0.11.0",
   "antigravity/plugins/opencode-ctl-mcp-agy": "0.2.0",

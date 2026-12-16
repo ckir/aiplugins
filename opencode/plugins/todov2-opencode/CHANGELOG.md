@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/ckir/aiplugins/compare/todov2-opencode-v0.6.1...todov2-opencode-v0.7.0) (2026-12-16)
+
+
+### Features
+
+* **pore,docs:** resolve open ROADMAP items ([19910c3](https://github.com/ckir/aiplugins/commit/19910c3a3bc56f9d7f6220dfad948f2b0796ca2a))
+
 ## [0.6.1](https://github.com/ckir/aiplugins/compare/todov2-opencode-v0.6.0...todov2-opencode-v0.6.1) (2026-11-18)
 
 
