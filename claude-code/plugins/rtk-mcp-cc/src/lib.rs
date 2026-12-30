@@ -4,13 +4,20 @@
 //! vectors handed to `rtk`, and the hook's pass-through decision. The binaries
 //! in `src/bin/` only move bytes and spawn processes.
 //!
-//! The guiding constraint is that **this plugin owns no rewriting logic**.
+//! The guiding constraint is that **this plugin owns no rewrite rules**.
 //! `rtk` already speaks Claude Code's `PreToolUse` schema natively via
 //! `rtk hook claude` — it reads the event on stdin and writes
 //! `hookSpecificOutput.updatedInput` on stdout. Re-implementing that here would
 //! duplicate knowledge rtk owns and drift the moment rtk changes. So the hook
 //! delegates, and this crate's job is only to delegate *safely*.
+//!
+//! What it does own is the *granularity* of the question. rtk declines a whole
+//! line when any part of it uses a construct it cannot vouch for, so the hook
+//! then asks again about the parts that do not; see [`segments`].
 
+pub mod segments;
+
+use serde_json::Value;
 use std::path::Path;
 
 // ── Settings ───────────────────────────────────────────────────────────
@@ -189,9 +196,12 @@ pub fn hook_args(config: &Config) -> Vec<String> {
 /// Note that empty output is also rtk's *own* signal for "nothing to rewrite",
 /// so the failure path and the no-op path coincide by construction rather than
 /// by coincidence.
+///
+/// That no-op is the one case worth a second question: see
+/// [`rewrite_by_segment`].
 pub fn delegate<F>(stdin_payload: &str, config: &Config, run: F) -> String
 where
-    F: FnOnce(&[String], &str) -> Option<String>,
+    F: Fn(&[String], &str) -> Option<String> + Sync,
 {
     if !config.enabled {
         return String::new();
@@ -204,7 +214,8 @@ where
         return String::new();
     };
     if stdout.trim().is_empty() {
-        return String::new();
+        return rewrite_by_segment(stdin_payload, |payload| run(&hook_args(config), payload))
+            .unwrap_or_default();
     }
 
     // Forward only what parses as JSON. rtk writes its advisory notices to
@@ -217,6 +228,99 @@ where
         return String::new();
     }
     stdout
+}
+
+/// Most segments of one line to ask rtk about. They are asked in parallel, one
+/// process each, in front of a command the user is waiting for.
+const MAX_SEGMENTS: usize = 8;
+
+/// Rewrite the parts of a line that rtk declined as a whole.
+///
+/// rtk stays silent about an entire line when any part of it contains a
+/// substitution, heredoc, file redirect or subshell, because it cannot vouch
+/// for what those run. The other segments do not depend on that, so each is put
+/// to rtk as a command of its own and the answers are spliced back in place.
+///
+/// The composed verdict never carries a `permissionDecision`: an approval rtk
+/// gave one segment says nothing about the rest of the line. Claude Code
+/// therefore applies the user's own rules to the result, which is also why an
+/// auto-allowed segment is left as written — `Bash(git status:*)` does not match
+/// `rtk git status`, and rewriting it would raise a prompt that the original
+/// line did not.
+fn rewrite_by_segment<F>(stdin_payload: &str, ask: F) -> Option<String>
+where
+    F: Fn(&str) -> Option<String> + Sync,
+{
+    let event: Value = serde_json::from_str(stdin_payload).ok()?;
+    // The splitter knows POSIX shell syntax, not PowerShell's.
+    if event["tool_name"] != "Bash" {
+        return None;
+    }
+    let line = event["tool_input"]["command"].as_str()?;
+    // Without one of these rtk considered every segment already, and asking
+    // again would only delay a command it has no rule for.
+    if !line.contains(['$', '`', '<', '>', '(', '{']) {
+        return None;
+    }
+
+    let mut segments = segments::independent_segments(line);
+    segments.truncate(MAX_SEGMENTS);
+    if segments
+        .first()
+        .is_some_and(|s| &line[s.clone()] == line.trim())
+    {
+        return None;
+    }
+
+    let answers: Vec<Option<Value>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = segments
+            .iter()
+            .map(|segment| {
+                let mut event = event.clone();
+                event["tool_input"]["command"] = line[segment.clone()].into();
+                let ask = &ask;
+                scope.spawn(move || serde_json::from_str(ask(&event.to_string())?.trim()).ok())
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().ok().flatten())
+            .collect()
+    });
+
+    let prompts_are_off = event["permission_mode"] == "bypassPermissions";
+    let mut rewritten = line.to_string();
+    // Back to front, so that earlier ranges stay valid.
+    for (segment, answer) in segments.into_iter().zip(answers).rev() {
+        let Some(answer) = answer else { continue };
+        let output = &answer["hookSpecificOutput"];
+        match output["permissionDecision"].as_str() {
+            None => {}
+            Some("allow") if prompts_are_off => {}
+            Some("allow") => continue,
+            // rtk objects to part of the line; do not touch any of it.
+            Some(_) => return None,
+        }
+        if let Some(command) = output["updatedInput"]["command"].as_str() {
+            rewritten.replace_range(segment, command);
+        }
+    }
+    if rewritten == line {
+        return None;
+    }
+
+    let mut updated_input = event["tool_input"].clone();
+    updated_input["command"] = rewritten.into();
+    Some(
+        serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecisionReason": "RTK auto-rewrite",
+                "updatedInput": updated_input,
+            }
+        })
+        .to_string(),
+    )
 }
 
 // ── Analytics argument vectors (MCP tools) ─────────────────────────────
@@ -438,12 +542,16 @@ mod tests {
 
     #[test]
     fn hands_rtk_the_original_payload() {
-        let mut seen = String::new();
+        let seen = std::sync::Mutex::new(String::new());
         delegate(EVENT, &Config::default(), |_, payload| {
-            seen = payload.to_string();
+            *seen.lock().unwrap() = payload.to_string();
             None
         });
-        assert_eq!(seen, EVENT, "rtk must receive the event byte-for-byte");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            EVENT,
+            "rtk must receive the event byte-for-byte"
+        );
     }
 
     #[test]
