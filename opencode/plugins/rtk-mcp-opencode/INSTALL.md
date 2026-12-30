@@ -8,16 +8,16 @@
 >
 > Everything below comes from versioned release assets — no branch files,
 > no unpinned URLs. Agree the versions with the user first (plugin
-> and MCP server binary version independently — `0.7.3` / `0.8.0` are
-> current as of this writing; check
-> https://github.com/ckir/aiplugins/releases for what is newest) and use
-> them for every URL below.
+> and MCP server binary version independently — the `VERSION=` and
+> `CC_VERSION=` lines in Step 2 hold the releases this document was last
+> refreshed for; check https://github.com/ckir/aiplugins/releases for what
+> is newest) and use them for every URL below.
 
 You will install `rtk-mcp-opencode`: a PreToolUse-style hook that rewrites
 OpenCode shell commands through `rtk` (60–90% token savings) plus four MCP
 analytics tools. Install is a file copy plus a config merge — no registry,
 no build of the TypeScript itself. Tested with OpenCode **v2.0.20** and
-`@opencode/plugin` **2.0.24**; if the user runs anything older, say so
+`@opencode/plugin` **2.0.32**; if the user runs anything older, say so
 before continuing.
 
 This document is the executable form of `README.md`'s Installing section.
@@ -53,13 +53,13 @@ Do not proceed on an assumed default.
 ## Step 2 — fetch the plugin bundle and the MCP server binary
 
 Set the agreed versions once. The plugin bundle and the MCP server
-binary below come from different packages on independent versions (shown
-with the versions current as of this writing — substitute the agreed
-versions everywhere `VERSION` and `CC_VERSION` appear):
+binary below come from different packages on independent versions (the
+two lines below hold the releases this document was last refreshed for —
+substitute the agreed versions everywhere `VERSION` and `CC_VERSION` appear):
 
 ```bash
-VERSION=0.7.3
-CC_VERSION=0.8.0
+VERSION=0.10.1
+CC_VERSION=0.8.1
 ```
 
 ### The plugin files
@@ -143,13 +143,13 @@ the destination config dir needs that package resolvable. OpenCode runs
 not rely on a later restart — install it now:
 
 ```bash
-cd "$DEST/.." && bun add @opencode/plugin@2.0.24
+cd "$DEST/.." && bun add @opencode/plugin@2.0.32
 ```
 
 That is: run it in `.opencode/`'s parent for a project-local install
 (creates/updates `<project>/.opencode/package.json`), or in
 `~/.config/opencode/` for a global install. If the README's "Tested with"
-pins name a newer `@opencode/plugin` than `2.0.24`, use the README's
+pins name a newer `@opencode/plugin` than `2.0.32`, use the README's
 version instead of the one above and say so. Verify
 `$DEST/../node_modules/@opencode/plugin/package.json` exists afterwards
 (`$DEST/node_modules/...` when `DEST` itself is the config dir — i.e. the

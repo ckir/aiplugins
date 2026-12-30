@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# Copyright 2026 Costas Kirgoussios
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#
+# Source-available software. It is NOT open source.
+# Licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE) together
+# with the additional terms in LICENSE-ADDENDUM (evaluation grant,
+# anti-circumvention). See both files at the repository root.
+
 #
 # Assemble one self-contained, installable zip for an opencode plugin.
 #
@@ -35,8 +43,6 @@ fi
 plugindir=$(cd "$1" && pwd)
 outdir=$2
 
-repo=$(cd "$(dirname "$0")/.." && pwd)
-
 for tool in jq tar unzip zip zipinfo; do
     command -v "$tool" >/dev/null 2>&1 || {
         echo "ERROR: $tool is required and not on PATH." >&2
@@ -72,6 +78,16 @@ done
 mkdir -p "$outdir"
 outdir=$(cd "$outdir" && pwd)
 stage="$outdir/$name"
+# The rm -rf below deletes $stage. Refuse a stage that is, contains, or sits inside the
+# plugin source, so an out-dir such as the plugin's parent cannot delete the source tree.
+src_phys=$(cd -P -- "$plugindir" && pwd -P)
+stage_phys="$(cd -P -- "$outdir" && pwd -P)/$name"
+case "$stage_phys/" in
+    "$src_phys"/*) echo "ERROR: staging dir $stage_phys overlaps the source $src_phys (inside or equal)." >&2; exit 1 ;;
+esac
+case "$src_phys/" in
+    "$stage_phys"/*) echo "ERROR: staging dir $stage_phys overlaps the source $src_phys (contains it)." >&2; exit 1 ;;
+esac
 rm -rf "$stage"
 mkdir -p "$stage"
 
@@ -89,6 +105,11 @@ fi
 if [ -d "$plugindir/agents" ]; then
     cp -r "$plugindir/agents" "$stage/agents"
 fi
+# commands/ holds slash-command files (repo-tasks-mcp-opencode); copy it only
+# when the source has it.
+if [ -d "$plugindir/commands" ]; then
+    cp -r "$plugindir/commands" "$stage/commands"
+fi
 # Multi-file TypeScript plugins keep their imports beside the entry points
 # (todov2-opencode's plugin.ts imports ./tool/*, and tui.tsx is its second
 # entry). A single-file copy would break those imports at install time.
@@ -101,6 +122,17 @@ fi
 if [ -f "$plugindir/tui.tsx" ]; then
     cp "$plugindir/tui.tsx" "$stage/tui.tsx"
 fi
+# A tui.tsx entry is transpiled with the plugin's own JSX settings: without
+# tsconfig.json the host falls back to react/jsx-dev-runtime, which is not
+# installed. Ship it alongside tui.tsx — and refuse to ship tui.tsx without
+# it (todov2-opencode 0.5.0 did exactly that).
+if [ -f "$plugindir/tui.tsx" ]; then
+    [ -f "$plugindir/tsconfig.json" ] || {
+        echo "ERROR: $plugindir/tui.tsx without tsconfig.json — the bundle would fail to load." >&2
+        exit 1
+    }
+    cp "$plugindir/tsconfig.json" "$stage/tsconfig.json"
+fi
 
 zipfile="$outdir/$name-opencode.zip"
 rm -f "$zipfile"
@@ -108,7 +140,12 @@ rm -f "$zipfile"
 # implementations keep the "./" prefix, and the installer looks for
 # `opencode.jsonc` by exact entry name. `ls -A` emits children in sorted
 # order, keeping the archive entry order deterministic.
-(cd "$stage" && zip -q -r "$zipfile" -- $(ls -A))
+(
+    cd "$stage"
+    shopt -s dotglob nullglob
+    children=(*)
+    zip -q -r "$zipfile" -- "${children[@]}"
+)
 
 # Everything below is verification. A bundle wrong in any of these ways
 # installs without complaint and fails later, on someone else's machine.
@@ -153,6 +190,8 @@ fi
 if [ -f "$plugindir/tui.tsx" ]; then
     printf '%s\n' "$listing" | grep -qxF "tui.tsx" ||
         report "tui.tsx"
+    printf '%s\n' "$listing" | grep -qxF "tsconfig.json" ||
+        report "tsconfig.json (tui.tsx needs its JSX settings)"
 else
     printf '%s\n' "$listing" | grep -qxF "tui.tsx" &&
         { echo "  FORBIDDEN  tui.tsx (source has none)" >&2; fail=$((fail + 1)); } || true

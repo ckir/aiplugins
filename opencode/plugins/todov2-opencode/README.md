@@ -3,6 +3,8 @@
 OpenCode V2 plugin that restores the `todowrite` tool and shows a live todo list in the session sidebar.
 
 > **V2 only.** This plugin requires OpenCode V2 and uses the `@opencode/plugin` Promise and `@opencode/plugin/tui` TUI APIs — `Plugin.define`, `ctx.tool.transform`, `ctx.session.hook`, and `context.ui.slot`.
+>
+> **Built-in `todowrite` overlap:** OpenCode 2.3.0+ includes an opt-in built-in `todowrite` (`{ "experimental": { "todo": true } }`). Keep that flag disabled when using this plugin so the two `todowrite` registrations do not collide.
 
 <!-- footprint:begin -->
 ### Context footprint

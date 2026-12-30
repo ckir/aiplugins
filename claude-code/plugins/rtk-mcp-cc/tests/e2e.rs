@@ -1,3 +1,11 @@
+// Copyright 2026 Costas Kirgoussios
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+//
+// Source-available software. It is NOT open source.
+// Licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE) together
+// with the additional terms in LICENSE-ADDENDUM (evaluation grant,
+// anti-circumvention). See both files at the repository root.
+
 //! End-to-end tests that run the plugin's real binaries.
 //!
 //! The unit tests in `src/lib.rs` pin the decisions; these pin the *contracts* —
@@ -5,7 +13,7 @@
 //! Those are exactly the parts that compile fine and still break in production,
 //! so they get exercised through a real process rather than a function call.
 //!
-//! `RTK_BIN` points at the `mock-rtk` fixture rather than the real rtk, so the
+//! `RTK_BIN` points at the `mock-rtk-cc` fixture rather than the real rtk, so the
 //! suite runs identically on a machine that has never heard of rtk — and so the
 //! failure modes (missing binary, non-zero exit, prose on stdout) can be forced
 //! on demand instead of waited for.
@@ -266,6 +274,19 @@ fn hook_leaves_a_heredoc_and_everything_after_it_alone() {
     assert_eq!(
         rewritten(&stdout).as_deref(),
         Some("rtk git status\ncat <<'EOF' > notes.txt\ngit log; it's text\nEOF\ngit diff")
+    );
+}
+
+#[test]
+fn hook_leaves_file_readers_in_a_declined_line_alone() {
+    // A `Read(//**/.env)` deny rule covers `grep KEY .env` but not
+    // `rtk grep KEY .env`; the fallback must not lift it.
+    let line = "grep KEY .env; git status; echo $(date)";
+    let (stdout, ok) = run_hook(&event(line), &[]);
+    assert!(ok);
+    assert_eq!(
+        rewritten(&stdout).as_deref(),
+        Some("grep KEY .env; rtk git status; echo $(date)")
     );
 }
 

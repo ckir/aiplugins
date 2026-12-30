@@ -20,7 +20,31 @@
   {
     "name": "mlc",
     "why": "The pre-push hook (lefthook.yml) and `just links` run `mlc --offline --gitignore` to catch broken local markdown links. Without it every push fails at the hook.",
-    "install": "cargo install mlc — or `just setup`, which binstalls it with the other dev tools.",
+    "install": "cargo install mlc \u2014 or `just setup`, which binstalls it with the other dev tools.",
     "in_path": "mlc"
+  },
+  {
+    "name": "OpenCode source (pinned to tag v2.0.32, the tag the spec cites; the installed `opencode --version` may be newer)",
+    "why": "shared/opencode-ctl drives OpenCode's CLI and HTTP API; every statement in docs/specs/2026-10-18-opencode-ctl-mcp-design.md about OpenCode behaviour is cited as packages/<path>:<line> at that tag. Settle behavioural questions by reading the source (read-only, untrusted: grep and read from outside, never build or run inside it), not by probing the binary. Expected under ~/.cache/aiplugins/opencode-src.",
+    "install": "mkdir -p ~/.cache/aiplugins/opencode-src && git -C ~/.cache/aiplugins/opencode-src init -q && git -C ~/.cache/aiplugins/opencode-src remote add origin https://github.com/anomalyco/opencode.git && git -C ~/.cache/aiplugins/opencode-src fetch --depth 1 origin tag v2.0.32 && git -C ~/.cache/aiplugins/opencode-src checkout -q FETCH_HEAD",
+    "file_exists": "~/.cache/aiplugins/opencode-src/packages/core/src/session/session.ts"
+  },
+  {
+    "name": "Rust target wasm32-wasip1",
+    "why": "shared/proc-guard and shared/ghidra-worker-ctl carry a `#[cfg(not(any(windows, unix)))]` fallback arm that no host build ever compiles. `cargo clippy -p proc-guard --target wasm32-wasip1 -- -D warnings` is the only local way to lint that arm (ghidra-worker-ctl itself does not build for wasm because tokio lacks process support there, so lint the pattern in proc-guard and keep launch.rs's fallback bindings non-mut).",
+    "install": "rustup target add wasm32-wasip1",
+    "file_exists": [
+      "~/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/wasm32-wasip1/lib/self-contained/libc.a",
+      "~/.rustup/toolchains/stable-x86_64-pc-windows-msvc/lib/rustlib/wasm32-wasip1/lib/self-contained/libc.a",
+      "~/.rustup/toolchains/stable-x86_64-pc-windows-gnu/lib/rustlib/wasm32-wasip1/lib/self-contained/libc.a"
+    ]
+  },
+  {
+    "name": "rsutils source (pinned a4b461b, the commit shared/pore is vendored from)",
+    "why": "Every behavioural statement about the vendored pore code in docs/specs/2026-12-07-pore-plugin-design.md and in the re-import procedure of shared/pore/THIRD-PARTY-NOTICE.md is cited path:line at that commit. Settle questions by reading the source (read-only, untrusted: grep and read from outside, never build or run inside it), not by probing. Expected under ~/.cache/aiplugins/rsutils-src.",
+    "install": "export RSUTILS=~/.cache/aiplugins/rsutils-src && mkdir -p $RSUTILS && git -C $RSUTILS init -q && git -C $RSUTILS remote add origin https://github.com/ckir/rsutils.git && git -C $RSUTILS fetch --depth 1 origin a4b461b8a3cf0b3303bb3f3c788d54291c9a07b4 && git -C $RSUTILS checkout -q FETCH_HEAD",
+    "file_exists": [
+      "~/.cache/aiplugins/rsutils-src/libs/pore-core/src/file.rs"
+    ]
   }
 ]

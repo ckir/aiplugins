@@ -1,3 +1,11 @@
+// Copyright 2026 Costas Kirgoussios
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+//
+// Source-available software. It is NOT open source.
+// Licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE) together
+// with the additional terms in LICENSE-ADDENDUM (evaluation grant,
+// anti-circumvention). See both files at the repository root.
+
 //! The gate's layers (spec §6). Every case is a pair of parsed documents, so
 //! nothing here needs a filesystem, a git checkout or a built binary.
 
@@ -509,4 +517,12 @@ fn a_baseline_from_before_the_setup_tier_does_not_bill_the_whole_module_as_growt
         check(&with_setup, Some(&baseline), &setup_budget()),
         Verdict::Pass
     );
+}
+
+#[test]
+fn a_baseline_that_still_carries_a_plugin_version_is_comparable() {
+    let mut baseline = doc("ok", 19, 18_000);
+    baseline["pluginVersion"] = json!("0.1.0");
+    let measured = doc("ok", 19, 18_000);
+    assert_eq!(check(&measured, Some(&baseline), &budget()), Verdict::Pass);
 }

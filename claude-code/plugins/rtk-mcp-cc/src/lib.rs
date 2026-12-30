@@ -1,3 +1,11 @@
+// Copyright 2026 Costas Kirgoussios
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+//
+// Source-available software. It is NOT open source.
+// Licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE) together
+// with the additional terms in LICENSE-ADDENDUM (evaluation grant,
+// anti-circumvention). See both files at the repository root.
+
 //! Shared logic for the `rtk-mcp-cc` plugin.
 //!
 //! Everything here is pure and unit-tested: settings resolution, the argument
@@ -234,6 +242,27 @@ where
 /// process each, in front of a command the user is waiting for.
 const MAX_SEGMENTS: usize = 8;
 
+/// rtk commands that read or list files named on their command line.
+const FILE_READERS: &[&str] = &[
+    "ast-grep", "deps", "diff", "find", "grep", "json", "log", "ls", "read", "rg", "smart", "tree",
+    "wc",
+];
+
+/// Whether `command` runs any of [`FILE_READERS`] through rtk.
+fn reads_files(command: &str) -> bool {
+    let mut words = command.split_whitespace();
+    while let Some(word) = words.next() {
+        if word == "rtk"
+            && words
+                .find(|w| !w.starts_with('-'))
+                .is_some_and(|sub| FILE_READERS.contains(&sub))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Rewrite the parts of a line that rtk declined as a whole.
 ///
 /// rtk stays silent about an entire line when any part of it contains a
@@ -247,6 +276,11 @@ const MAX_SEGMENTS: usize = 8;
 /// auto-allowed segment is left as written — `Bash(git status:*)` does not match
 /// `rtk git status`, and rewriting it would raise a prompt that the original
 /// line did not.
+///
+/// File readers are left as written too. Claude Code applies `Read(...)` deny
+/// rules to `cat .env` but does not recognise `rtk read .env`, and rtk ignores
+/// those rules (rtk-ai/rtk#5259), so a rewrite here would lift a denial that
+/// the original line is subject to.
 fn rewrite_by_segment<F>(stdin_payload: &str, ask: F) -> Option<String>
 where
     F: Fn(&str) -> Option<String> + Sync,
@@ -301,8 +335,9 @@ where
             // rtk objects to part of the line; do not touch any of it.
             Some(_) => return None,
         }
-        if let Some(command) = output["updatedInput"]["command"].as_str() {
-            rewritten.replace_range(segment, command);
+        match output["updatedInput"]["command"].as_str() {
+            Some(command) if !reads_files(command) => rewritten.replace_range(segment, command),
+            _ => {}
         }
     }
     if rewritten == line {
@@ -593,6 +628,21 @@ mod tests {
             Some("rtk: something went sideways\n".to_string())
         });
         assert!(out.is_empty(), "prose on stdout must not reach Claude Code");
+    }
+
+    #[test]
+    fn file_readers_are_found_anywhere_in_a_rewrite() {
+        for command in [
+            "rtk read .env",
+            "FOO=1 rtk grep KEY .env",
+            "rtk --ultra-compact read .env",
+            "rtk git log | rtk wc -l .env",
+        ] {
+            assert!(reads_files(command), "{command}");
+        }
+        for command in ["rtk git diff", "rtk git log | grep x", "rtk cargo test"] {
+            assert!(!reads_files(command), "{command}");
+        }
     }
 
     // ── analytics argv ─────────────────────────────────────────────

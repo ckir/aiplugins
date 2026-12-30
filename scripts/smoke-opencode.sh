@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# Copyright 2026 Costas Kirgoussios
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#
+# Source-available software. It is NOT open source.
+# Licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE) together
+# with the additional terms in LICENSE-ADDENDUM (evaluation grant,
+# anti-circumvention). See both files at the repository root.
+
 #
 # Exercise each opencode/plugins/ plugin's setup path without an OpenCode install.
 #
@@ -44,6 +52,8 @@ chmod +x "$work/rtk$exe"
 export PATH="$work:$PATH"
 
 for dir in opencode/plugins/*/; do
+    # skills-only plugins have no plugin.ts; check-opencode-wiring.sh check 1 is what fails loudly for a real plugin that lost its plugin.ts
+    [ -f "$dir/plugin.ts" ] || continue
     name=$(basename "$dir")
     echo "== $name"
 
@@ -52,6 +62,7 @@ import plugin from './$dir/plugin.ts';
 const hooks = {};
 const ctx = {
   options: {},
+  location: { directory: process.cwd() },
   tool: {
     hook: async (n, f) => { (hooks['tool:' + n] ??= []).push(f); },
     transform: async (f) => { await f({ add: (t) => { (hooks['tool:registered'] ??= []).push(t.name); } }); },

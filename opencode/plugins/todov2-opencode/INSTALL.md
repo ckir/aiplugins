@@ -7,16 +7,16 @@
 > that change what gets installed.
 >
 > Everything below comes from versioned release assets — no branch files,
-> no unpinned URLs. Agree the version with the user first (`0.3.0` is
-> current as of this writing; check
-> https://github.com/ckir/aiplugins/releases for what is newest) and use it
-> for every URL below.
+> no unpinned URLs. Agree the version with the user first (the `VERSION=`
+> line in Step 2 holds the release this document was last refreshed for;
+> check https://github.com/ckir/aiplugins/releases for what is newest) and
+> use it for every URL below.
 
 You will install `todov2-opencode`: the `todowrite` session tool that V2
 removed, plus an optional live todo list in the session sidebar. Install is
 a file copy plus two config entries — no registry, no build of the
 TypeScript itself (opencode transpiles it at runtime). Tested against
-`@opencode/plugin` **2.0.24**; it targets OpenCode **V2** (V1 is not
+`@opencode/plugin` **2.0.32**; it targets OpenCode **V2** (V1 is not
 supported by this plugin).
 
 This document is the executable form of `README.md`'s Installing section.
@@ -52,7 +52,7 @@ key is legacy and will **not** load this plugin.
 Set the agreed version once:
 
 ```bash
-VERSION=0.3.0
+VERSION=0.6.1
 ```
 
 Download the versioned plugin bundle — asset
@@ -73,11 +73,12 @@ cp -r /tmp/todov2-opencode-stage "$DEST/plugins/todov2-opencode"
 ```
 
 The zip's top level IS the plugin directory (`plugin.ts`, `tui.tsx`,
-`tool/`, `package.json`, `opencode.jsonc` — no wrapper folder), so the
+`tsconfig.json`, `tool/`, `package.json`, `opencode.jsonc` — no wrapper folder), so the
 copy lands the files exactly where the config entries in Step 4 point.
 Every download and copy must exit 0; verify afterwards that
 `$DEST/plugins/todov2-opencode/plugin.ts`,
-`$DEST/plugins/todov2-opencode/tui.tsx`, and
+`$DEST/plugins/todov2-opencode/tui.tsx`,
+`$DEST/plugins/todov2-opencode/tsconfig.json`, and
 `$DEST/plugins/todov2-opencode/tool/index.ts` all exist and are non-empty
 (`wc -c` on each).
 

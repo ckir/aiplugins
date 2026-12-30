@@ -66,6 +66,12 @@ A segment that your permission rules auto-allow is also left as written, unless
 the session bypasses permissions: `Bash(git status:*)` does not match
 `rtk git status`, so rewriting it would raise a prompt you did not have before.
 
+Commands that read or list files (`cat`, `grep`, `ls`, `find`, …) are left as
+written on such lines too. Claude Code applies `Read(...)` deny rules to
+`cat .env` but does not recognise `rtk read .env`. rtk itself has this gap on the
+lines it does rewrite ([rtk-ai/rtk#5259](https://github.com/rtk-ai/rtk/issues/5259)),
+and the fallback does not widen it.
+
 `rtk hook check` and the `rtk_check` tool report rtk's own answer for the whole
 line, so they say "No rewrite" for lines this hook partly rewrites. The same goes
 for a raw `rtk hook claude` entry in `settings.json`, which has no such fallback.

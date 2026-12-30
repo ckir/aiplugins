@@ -1,3 +1,11 @@
+// Copyright 2026 Costas Kirgoussios
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+//
+// Source-available software. It is NOT open source.
+// Licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE) together
+// with the additional terms in LICENSE-ADDENDUM (evaluation grant,
+// anti-circumvention). See both files at the repository root.
+
 //! `plugin-footprint` — measure what installing a plugin costs a context window.
 //!
 //! Maintainer tooling (spec: `docs/specs/2026-09-03-plugin-footprint.md`). It
@@ -12,7 +20,7 @@
 use plugin_footprint::canonical::canonical_json;
 use plugin_footprint::document::{build, setup_tier, Tree};
 use plugin_footprint::manifest::{
-    looks_like_a_plugin, plugin_version, read_mcp_servers, read_opencode_servers,
+    looks_like_a_plugin, read_agy_servers, read_mcp_servers, read_opencode_servers,
 };
 use plugin_footprint::probe::{probe, Limits, Outcome, Status};
 use plugin_footprint::publish::{comparison_region, per_plugin_region, splice};
@@ -49,7 +57,8 @@ fn measure(plugin_dir: &Path, out: Option<&Path>) -> ExitCode {
     // produce a confident `ok, 0 bytes`.
     if !looks_like_a_plugin(plugin_dir) {
         eprintln!(
-            "plugin-footprint: {} is not a plugin directory (no .claude-plugin/plugin.json)",
+            "plugin-footprint: {} is not a plugin directory (no .claude-plugin/plugin.json, \
+             plugin.ts+opencode.jsonc, or package.json)",
             plugin_dir.display()
         );
         return ExitCode::from(2);
@@ -71,8 +80,21 @@ fn measure(plugin_dir: &Path, out: Option<&Path>) -> ExitCode {
     // tier. The skills/agents/commands layout is identical, so
     // `read_file_sources` serves both unchanged. Presence of `opencode.jsonc`
     // selects the branch: no Claude Code plugin carries one.
-    let is_opencode = plugin_dir.join("opencode.jsonc").is_file();
-    let servers = match if is_opencode {
+    let is_antigravity = plugin_dir.join("plugin.json").is_file()
+        && !plugin_dir
+            .join(".claude-plugin")
+            .join("plugin.json")
+            .is_file()
+        && !plugin_dir.join("package.json").is_file();
+    let is_opencode = plugin_dir.join("opencode.jsonc").is_file()
+        || (plugin_dir.join("package.json").is_file()
+            && !plugin_dir
+                .join(".claude-plugin")
+                .join("plugin.json")
+                .is_file());
+    let servers = match if is_antigravity {
+        read_agy_servers(plugin_dir)
+    } else if is_opencode {
         read_opencode_servers(plugin_dir)
     } else {
         read_mcp_servers(plugin_dir)
@@ -156,14 +178,7 @@ fn measure(plugin_dir: &Path, out: Option<&Path>) -> ExitCode {
     }
 
     let name = plugin_name(plugin_dir);
-    let mut document = build(
-        &name,
-        plugin_dir,
-        Tree::Dev,
-        plugin_version(plugin_dir).as_deref(),
-        &merged,
-        &files,
-    );
+    let mut document = build(&name, plugin_dir, Tree::Dev, &merged, &files);
 
     // The opencode branch owns both differences from a Claude document: the
     // agent the contract names, and the Setup tier. A failed probe carries no
@@ -174,6 +189,8 @@ fn measure(plugin_dir: &Path, out: Option<&Path>) -> ExitCode {
         if let (Some(tiers), Some(source)) = (document.tiers.as_mut(), plugin_source.as_ref()) {
             tiers.setup = Some(setup_tier(source));
         }
+    } else if is_antigravity {
+        document.agent = "antigravity";
     }
 
     let value = match serde_json::to_value(&document) {
@@ -271,7 +288,15 @@ fn ratchet(measured_path: &Path, budgets_path: &Path) -> ExitCode {
         return ExitCode::from(1);
     }
 
-    let plugin = document["plugin"].as_str().unwrap_or_default().to_string();
+    // Keyed by the document's file stem — the registry key, which is what the
+    // gate iterates — NOT its `plugin` field, which is the published name and
+    // differs for a skills-only plugin (`aiplugins-devtools` vs
+    // `aiplugins-devtools-cc`). For every other plugin the two are equal.
+    let plugin = measured_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_string();
     let measured = document["tiers"]["resident"]["bytes"].as_u64().unwrap_or(0);
     // `None` for every Claude Code document: they carry no Setup tier, and
     // must come out of the ratchet with their entries byte-identical.
@@ -385,7 +410,7 @@ fn ratchet(measured_path: &Path, budgets_path: &Path) -> ExitCode {
 /// Write the published figure into every README region (spec §7).
 ///
 /// Run from the repository root, like `footprint-gate`, and driven by the same
-/// marketplace manifest the gate and `just smoke` iterate — so what is published
+/// plugin registry (`agents.json`) the gate and `just smoke` iterate — so what is published
 /// cannot drift from what ships.
 ///
 /// The ROOT region is rendered from ALL committed documents at once, never from
@@ -407,9 +432,20 @@ fn publish() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let antigravity = match antigravity_plugins() {
+        Ok(plugins) => plugins,
+        Err(e) => {
+            eprintln!("plugin-footprint: {e}");
+            return ExitCode::from(1);
+        }
+    };
 
     let mut documents = Vec::new();
-    for plugin in plugins.iter().chain(opencode.iter()) {
+    for plugin in plugins
+        .iter()
+        .chain(opencode.iter())
+        .chain(antigravity.iter())
+    {
         let path = format!("docs/footprints/{plugin}.json");
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
@@ -435,10 +471,12 @@ fn publish() -> ExitCode {
                 return ExitCode::from(1);
             }
         };
-        // An OpenCode document's region lives in its own README. The name
-        // decides the tree: Claude and OpenCode plugin names are distinct —
-        // a name in both would already collide in `docs/footprints/`.
-        let dir = if opencode.contains(plugin) {
+        // An OpenCode or Antigravity document's region lives in its own README.
+        // The name decides the tree: Claude, OpenCode, and Antigravity plugin names
+        // are distinct — a name in multiple would already collide in `docs/footprints/`.
+        let dir = if antigravity.contains(plugin) {
+            "antigravity/plugins"
+        } else if opencode.contains(plugin) {
             "opencode/plugins"
         } else {
             "claude-code/plugins"
@@ -464,7 +502,7 @@ fn publish() -> ExitCode {
 
     println!(
         "published the footprint region in {} README(s)",
-        plugins.len() + opencode.len() + 1
+        plugins.len() + opencode.len() + antigravity.len() + 1
     );
     ExitCode::SUCCESS
 }
@@ -481,19 +519,20 @@ fn rewrite_region(path: &str, region: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The plugins the marketplace publishes — the same iteration source the gate
-/// and `just smoke` use.
+/// The plugins the registry (`agents.json`, via `registry::published_plugin_keys`)
+/// publishes — the same iteration source the gate and `just smoke` use.
 fn published_plugins() -> Result<Vec<String>, String> {
-    let text = std::fs::read_to_string(".claude-plugin/marketplace.json")
-        .map_err(|e| format!("reading the marketplace manifest: {e}"))?;
-    let manifest: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("parsing the marketplace manifest: {e}"))?;
-    Ok(manifest["plugins"]
-        .as_array()
-        .ok_or("the marketplace manifest declares no plugins array")?
-        .iter()
-        .filter_map(|p| p["name"].as_str().map(str::to_string))
-        .collect())
+    let text = std::fs::read_to_string("agents.json")
+        .map_err(|e| format!("reading the plugin registry: {e}"))?;
+    plugin_footprint::registry::published_plugin_keys(&text)
+}
+
+/// The Antigravity plugins the registry (`agents.json`, via `registry::antigravity_plugin_keys`)
+/// publishes — the same iteration source the gate and `just smoke` use.
+fn antigravity_plugins() -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string("agents.json")
+        .map_err(|e| format!("reading the plugin registry: {e}"))?;
+    plugin_footprint::registry::antigravity_plugin_keys(&text)
 }
 
 /// The OpenCode plugins: every directory under `opencode/plugins/` that looks like

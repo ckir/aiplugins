@@ -10,8 +10,11 @@ setup:
     @echo "Installing cargo-binstall..."
     cargo install cargo-binstall
     @echo "Installing dev tools..."
-    cargo binstall cargo-nextest cargo-deny bacon typos-cli lefthook mlc -y
+    cargo binstall cargo-nextest cargo-deny bacon typos-cli mlc -y
+    @echo "Installing PyYAML (skills-release-wiring check)..."
+    python3 -m pip install --user pyyaml
     @echo "Installing git hooks..."
+    command -v lefthook >/dev/null 2>&1 || { echo "lefthook not found on PATH; install via brew, scoop, winget, apt, go install, or npm" >&2; exit 1; }
     lefthook install
 
 # Format all Rust code
@@ -42,9 +45,11 @@ spellcheck:
 # Offline (no web requests: fast and hermetic for a push hook) and limited to
 # our own docs. Vendored trees are listed explicitly because mlc's --gitignore
 # does not filter them on Windows (mlc 1.2.2); extend the list when a new
-# node_modules/ or build-output dir appears.
+# node_modules/ or build-output dir appears. docs/site is the page template: its
+# links to api/index.html and USER_GUIDE.pdf resolve only in the staged tree,
+# which scripts/stage-site.sh checks.
 links:
-    mlc --offline --ignore-path "./node_modules,./opencode/plugins/re-ghidra-mcp-opencode/node_modules,./opencode/plugins/rtk-mcp-opencode/node_modules,./opencode/plugins/todov2-opencode/node_modules,./target"
+    mlc --offline --ignore-path "./node_modules,./opencode/plugins/re-ghidra-mcp-opencode/node_modules,./opencode/plugins/opencode-ctl-mcp-opencode/node_modules,./opencode/plugins/repo-tasks-mcp-opencode/node_modules,./opencode/plugins/rtk-mcp-opencode/node_modules,./opencode/plugins/todov2-opencode/node_modules,./target,./docs/site,./.clavity"
 
 # Verify plugin configs point at binaries this workspace actually builds.
 # Nothing else checks those strings: rename a [[bin]] and every test still
@@ -62,6 +67,10 @@ marketplace:
 qwen-marketplace:
     bash scripts/check-qwen-marketplace.sh
 
+# Verify the Antigravity marketplace manifest still matches the plugins it publishes.
+agy-marketplace:
+    bash scripts/check-agy-marketplace.sh
+
 # Regenerate the host marketplace manifests from the plugin manifests.
 # CI runs --check: committed copies must match, so a stale copy fails
 # the same way a stale footprint does.
@@ -72,11 +81,86 @@ gen-marketplaces:
 opencode-wiring:
     bash scripts/check-opencode-wiring.sh
 
+# Move the @opencode/plugin pin in every OpenCode plugin and its README/INSTALL claims at once.
+# Dependabot cannot do this (it only edits package.json); see scripts/bump-opencode-plugin.sh.
+bump-opencode-plugin VERSION:
+    bash scripts/bump-opencode-plugin.sh {{VERSION}}
+
+# Self-test of the bump script against throwaway fixture trees.
+bump-opencode-plugin-test:
+    bash scripts/bump-opencode-plugin.sh --selftest
+
+# Self-test of the CI runner-failure re-run decision against a stubbed gh.
+rerun-runner-failures-test:
+    bash scripts/rerun-runner-failures.sh --selftest
+
+# Check that every repository path the contributor documents name exists.
+# `links` (mlc) checks Markdown links only, not paths written in backticks.
+doc-paths:
+    bash scripts/check-doc-paths.sh
+
+# Self-test of that check: seeded defects run through the real script against a throwaway repository.
+doc-paths-test:
+    bash scripts/check-doc-paths.sh --selftest
+
+# Check that every scripts/check-*.sh gate is run by a recipe `just check` reaches
+# and in CI. A gate nothing runs fails nothing, and dropping one leaves the rest green.
+gate-wiring:
+    bash scripts/check-gate-wiring.sh
+
+# Self-test of that check: seeded wiring defects in a throwaway tree.
+gate-wiring-test:
+    bash scripts/check-gate-wiring.sh --selftest
+
+# Check that the release pins in the install documents (OpenCode INSTALL.md, Antigravity and Qwen
+# README.md) equal the plugin manifests. `bash scripts/check-install-pins.sh --write` fixes a stale
+# pin; the release branch runs that itself (.github/workflows/release-refresh.yml).
+install-pins:
+    bash scripts/check-install-pins.sh
+
+# Self-test of that check: seeded defects in throwaway trees.
+install-pins-test:
+    bash scripts/check-install-pins.sh --selftest
+
+# Check that the root README's install section has a row and a URL for every OpenCode plugin.
+readme-coverage:
+    bash scripts/check-readme-coverage.sh
+
+# Self-test of that check: seeded defects in throwaway trees.
+readme-coverage-test:
+    bash scripts/check-readme-coverage.sh --selftest
+
+# Verify antigravity/plugins/ plugin configs, ids, binary resolution, and skill copies.
+agy-wiring:
+    bash scripts/check-agy-wiring.sh
+
+# Run Antigravity's own validator over every antigravity/plugins/* front (skipped when `agy` is absent).
+# Not --strict: strict also fails on "command isn't on this machine's PATH" warnings, which describe the
+# machine (the bin/ is not installed), not the repo; errors, such as an agent the loader would skip, still fail.
+agy-validate:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if command -v agy >/dev/null 2>&1; then
+        for manifest in antigravity/plugins/*/plugin.json; do
+            agy plugin validate "$(dirname "$manifest")"
+        done
+    else
+        echo "agy-validate: skipped (agy not on PATH)"
+    fi
+
+# Assemble every OpenCode plugin zip locally and check its contents (PR-time
+# smoke; tag-time bundling and published-zip verification stay in
+# opencode-bundles.yml, skills-only zips in check-skills-bundles.sh).
+smoke-opencode-bundle:
+    bash scripts/smoke-opencode-bundle.sh
+
 # Run the opencode TypeScript unit tests.
 test-opencode:
     #!/usr/bin/env bash
     set -euo pipefail
     for dir in opencode/plugins/*/; do
+        # skills-only plugins have no plugin.ts; check-opencode-wiring.sh check 1 is what fails loudly for a real plugin that lost its plugin.ts
+        [ -f "$dir/plugin.ts" ] || continue
         (cd "$dir" && bun install && bun test)
     done
 
@@ -86,7 +170,7 @@ test-opencode:
 footprint-regen:
     #!/usr/bin/env bash
     set -euo pipefail
-    for plugin in $(jq -r '.plugins[].name' .claude-plugin/marketplace.json | tr -d '\r'); do
+    for plugin in $(bash scripts/registry-plugins.sh claude-code | tr -d '\r'); do
         cargo run -q -p plugin-footprint --bin plugin-footprint -- measure "claude-code/plugins/$plugin" \
             --out "docs/footprints/$plugin.json"
         cargo run -q -p plugin-footprint --bin plugin-footprint -- ratchet \
@@ -94,14 +178,22 @@ footprint-regen:
             --budgets docs/footprints/budgets.json
         echo "regenerated docs/footprints/$plugin.json"
     done
-    for dir in opencode/plugins/*/; do
-        name=$(basename "$dir")
+    for plugin in $(bash scripts/registry-plugins.sh opencode | tr -d '\r'); do
+        dir="opencode/plugins/$plugin"
         cargo run -q -p plugin-footprint --bin plugin-footprint -- measure "$dir" \
-            --out "docs/footprints/$name.json"
+            --out "docs/footprints/$plugin.json"
         cargo run -q -p plugin-footprint --bin plugin-footprint -- ratchet \
-            --measured "docs/footprints/$name.json" \
+            --measured "docs/footprints/$plugin.json" \
             --budgets docs/footprints/budgets.json
-        echo "regenerated docs/footprints/$name.json"
+        echo "regenerated docs/footprints/$plugin.json"
+    done
+    for plugin in $(bash scripts/registry-plugins.sh antigravity | tr -d '\r'); do
+        cargo run -q -p plugin-footprint --bin plugin-footprint -- measure "antigravity/plugins/$plugin" \
+            --out "docs/footprints/$plugin.json"
+        cargo run -q -p plugin-footprint --bin plugin-footprint -- ratchet \
+            --measured "docs/footprints/$plugin.json" \
+            --budgets docs/footprints/budgets.json
+        echo "regenerated docs/footprints/$plugin.json"
     done
     # The published figure (spec §7), rewritten from ALL documents at once —
     # never per-plugin, which would rewrite the root comparison table with a
@@ -151,7 +243,7 @@ footprint:
     #
     # What actually indicates staleness is that REGENERATION CHANGED the file.
     # Unrelated prose edits are present before and after, so they cancel.
-    readmes="README.md $(ls -d claude-code/plugins/*/README.md opencode/plugins/*/README.md 2>/dev/null || true)"
+    readmes="README.md $(ls -d claude-code/plugins/*/README.md opencode/plugins/*/README.md antigravity/plugins/*/README.md 2>/dev/null || true)"
     before=$(md5sum $readmes)
 
     just footprint-regen
@@ -210,13 +302,117 @@ dispatch:
 smoke:
     #!/usr/bin/env bash
     set -euo pipefail
-    for plugin in $(jq -r '.plugins[].name' .claude-plugin/marketplace.json | tr -d '\r'); do
+    for plugin in $(bash scripts/registry-plugins.sh claude-code --exclude-skills-only | tr -d '\r'); do
         bash scripts/smoke-bundle.sh "$plugin"
     done
 
+# Assemble a host-only bundle for each Antigravity plugin and test entry points.
+smoke-agy:
+    bash scripts/smoke-agy-bundle.sh
+
+# Copy the canonical aiplugins-devtools skills into each agent's plugin folder
+# (one block per agent; scripts/check-devtools-skills.sh fails on drift)
+emit-devtools-skills:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    src=shared/devtools/skills
+    # claude-code
+    rm -rf claude-code/plugins/aiplugins-devtools-cc/skills
+    mkdir -p claude-code/plugins/aiplugins-devtools-cc/skills
+    cp -r "$src"/. claude-code/plugins/aiplugins-devtools-cc/skills/
+    # qwen
+    rm -rf qwen/plugins/aiplugins-devtools-qwen/skills
+    mkdir -p qwen/plugins/aiplugins-devtools-qwen/skills
+    cp -r "$src"/. qwen/plugins/aiplugins-devtools-qwen/skills/
+    # antigravity
+    rm -rf antigravity/plugins/aiplugins-devtools-agy/skills
+    mkdir -p antigravity/plugins/aiplugins-devtools-agy/skills
+    cp -r "$src"/. antigravity/plugins/aiplugins-devtools-agy/skills/
+    # opencode: skills are keyed by folder name, so the folder is prefixed and the
+    # one frontmatter `name:` line is rewritten to match (nothing else changes)
+    oc=opencode/plugins/aiplugins-devtools-opencode/skills
+    rm -rf "$oc"
+    mkdir -p "$oc"
+    for skill_dir in "$src"/*/; do
+        skill=$(basename "$skill_dir")
+        cp -r "$src/$skill" "$oc/aiplugins-devtools-$skill"
+        # Only the frontmatter line changes: a `name: <skill>` line in the body
+        # (an example, say) must stay as written. (temp file plus mv, not
+        # `sed -i`: GNU and BSD sed disagree on its argument)
+        skill_md="$oc/aiplugins-devtools-$skill/SKILL.md"
+        awk -v skill="$skill" '
+            NR == 1 { fm = 1; print; next }
+            fm && $0 == "---" { fm = 0 }
+            fm && $0 == "name: " skill { print "name: aiplugins-devtools-" skill; next }
+            { print }
+        ' "$skill_md" > "$skill_md.tmp"
+        mv "$skill_md.tmp" "$skill_md"
+    done
+    # opencode alone lists skills nowhere in its `/` menu, so each slash command
+    # is a command file (shared/devtools/commands/<name>.md), copied unchanged
+    occ=opencode/plugins/aiplugins-devtools-opencode/commands
+    rm -rf "$occ"
+    mkdir -p "$occ"
+    cp "shared/devtools/commands"/*.md "$occ"/
+
+# Check that every key in docs/footprints/budgets.json names a live plugin
+footprint-budgets:
+    bash scripts/check-footprint-budgets.sh
+
+# Check the canonical aiplugins-devtools skill source (content, attribution)
+devtools-skills:
+    bash scripts/check-devtools-skills.sh
+    bash scripts/check-devtools-skills.sh --mutation-test
+
+# Check the rust-toolchain-scaffold skill source (structure, pins), then prove the gate
+# fails on each seeded defect
+rust-scaffold:
+    bash scripts/check-rust-scaffold.sh
+    bash scripts/check-rust-scaffold.sh --mutation-test
+
+# End to end: apply the Rust scaffold to throwaway repositories, run its own gates, then
+# weaken each gate once and require its test to fail. Slow. Needs just, lefthook, gitleaks,
+# cargo-nextest, cargo-deny and typos; pass --quick for the apply.sh checks alone.
+test-rust-scaffold *args:
+    bash scripts/test-rust-scaffold.sh {{args}}
+
+# Build every skills-only plugin bundle and check zip names, manifests and skills
+skills-bundles:
+    bash scripts/check-skills-bundles.sh
+
+# Check the release plumbing for crate-less skills-only plugin tags
+skills-release-wiring:
+    bash scripts/check-skills-release-wiring.sh
+
+# Check the GitHub Pages catalog: generate it from the repo inputs, verify the
+# the catalog invariants, then prove the checker rejects each seeded defect
+site-check:
+    bash scripts/gen-marketplaces.sh --check
+    bash scripts/gen-site.sh target/site-check/catalog.json
+    bash scripts/check-site.sh target/site-check/catalog.json
+    bash scripts/check-site.sh --selftest
+
+# Stage the site and serve it under /aiplugins/ exactly as Pages does. A
+# preview aid, not a gate. Use `python` where `python3` is absent. The page is
+# then at http://localhost:8000/aiplugins/
+site-preview:
+    bash scripts/stage-site.sh
+    rm -rf target/preview
+    mkdir -p target/preview
+    cp -R target/site target/preview/aiplugins
+    @echo 'Preview: http://localhost:8000/aiplugins/ (Ctrl-C stops the server)'
+    @echo 'Check: 1) 320 px and desktop widths; 2) light, dark and the theme toggle; 3) a sparse card (todov2 has three greyed tabs); 4) a Qwen card shows Not measured; 5) an OpenCode card shows the setup bar and resident 0 B; 6) every copy button, and the page with JavaScript disabled'
+    python3 -m http.server --bind 127.0.0.1 --directory target/preview 8000
+
+# Check that Cargo.lock agrees with every crate's Cargo.toml. It runs first in `check`: any
+# later cargo command would quietly rewrite a stale lock file and hide the problem.
+# `cargo update --workspace` fixes it and changes no dependency.
+lock:
+    cargo metadata --locked --format-version 1 > /dev/null
+
 # Run all pre-flight checks (what CI and lefthook run; see ci.yml — `links`
 # is hook-only and `gen-* --check` + opencode suites run in CI but not here)
-check: fmt lint test deny spellcheck links versions wiring marketplace qwen-marketplace dispatch smoke footprint opencode-wiring
+check: lock fmt lint test deny spellcheck links versions wiring marketplace qwen-marketplace agy-marketplace dispatch smoke footprint opencode-wiring bump-opencode-plugin-test rerun-runner-failures-test doc-paths-test doc-paths gate-wiring-test gate-wiring install-pins-test install-pins readme-coverage-test readme-coverage agy-wiring agy-validate footprint-budgets devtools-skills rust-scaffold skills-bundles skills-release-wiring site-check
 
 # Build the example Claude Code plugin's binaries into its bin/ directory.
 # Windows developers run this locally; CI produces the other platforms.
@@ -231,6 +427,19 @@ build-claude-example:
         fi; \
     done
     @echo "Plugin binaries staged in claude-code/plugins/example/bin/"
+
+# Build the example Antigravity plugin's binaries into its bin/ directory.
+build-agy-example:
+    cargo build -p agy-example --release --bin agy-example-mcp --bin agy-example-hook
+    mkdir -p antigravity/plugins/example/bin
+    for b in agy-example-mcp agy-example-hook; do \
+        if [ -f "target/release/$b.exe" ]; then \
+            cp "target/release/$b.exe" antigravity/plugins/example/bin/; \
+        else \
+            cp "target/release/$b" antigravity/plugins/example/bin/; \
+        fi; \
+    done
+    @echo "Plugin binaries staged in antigravity/plugins/example/bin/"
 
 # Build the rtk-mcp-cc Claude Code plugin's binaries into its bin/ directory.
 # Windows developers run this locally; CI produces the other platforms.
@@ -260,6 +469,84 @@ build-re-ghidra-mcp-cc:
     done
     @echo "Plugin binaries staged in claude-code/plugins/re-ghidra-mcp-cc/bin/"
 
+# Build the opencode-ctl-mcp-cc Claude Code plugin's binary into its bin/ directory.
+# Windows developers run this locally; CI produces the other platforms.
+build-opencode-ctl-mcp-cc:
+    cargo build -p opencode-ctl-mcp-cc --release --bin opencode-ctl-cc-mcp
+    mkdir -p claude-code/plugins/opencode-ctl-mcp-cc/bin
+    for b in opencode-ctl-cc-mcp; do \
+        if [ -f "target/release/$b.exe" ]; then \
+            cp "target/release/$b.exe" claude-code/plugins/opencode-ctl-mcp-cc/bin/; \
+        else \
+            cp "target/release/$b" claude-code/plugins/opencode-ctl-mcp-cc/bin/; \
+        fi; \
+    done
+    @echo "Plugin binaries staged in claude-code/plugins/opencode-ctl-mcp-cc/bin/"
+
+# Build the repo-tasks-mcp-cc Claude Code plugin's binary into its bin/ directory.
+# Windows developers run this locally; CI produces the other platforms.
+build-repo-tasks-mcp-cc:
+    cargo build -p repo-tasks-mcp-cc --release --bin repo-tasks-cc-mcp
+    mkdir -p claude-code/plugins/repo-tasks-mcp-cc/bin
+    for b in repo-tasks-cc-mcp; do \
+        if [ -f "target/release/$b.exe" ]; then \
+            cp "target/release/$b.exe" claude-code/plugins/repo-tasks-mcp-cc/bin/; \
+        else \
+            cp "target/release/$b" claude-code/plugins/repo-tasks-mcp-cc/bin/; \
+        fi; \
+    done
+    @echo "Plugin binaries staged in claude-code/plugins/repo-tasks-mcp-cc/bin/"
+
+# Build the opencode-ctl-mcp-qwen Qwen Code extension's binary into its bin/ directory.
+# Windows developers run this locally; CI produces the other platforms.
+build-opencode-ctl-mcp-qwen:
+    cargo build -p opencode-ctl-mcp-qwen --release --bin opencode-ctl-qwen-mcp
+    mkdir -p qwen/plugins/opencode-ctl-mcp-qwen/bin
+    for b in opencode-ctl-qwen-mcp; do \
+        if [ -f "target/release/$b.exe" ]; then \
+            cp "target/release/$b.exe" qwen/plugins/opencode-ctl-mcp-qwen/bin/; \
+        else \
+            cp "target/release/$b" qwen/plugins/opencode-ctl-mcp-qwen/bin/; \
+        fi; \
+    done
+    @echo "Plugin binaries staged in qwen/plugins/opencode-ctl-mcp-qwen/bin/"
+
+# Stage opencode-ctl-mcp-opencode's MCP binary (the cc front's) into its bin/ directory.
+build-opencode-ctl-mcp-opencode:
+    cargo build -p opencode-ctl-mcp-cc --release --bin opencode-ctl-cc-mcp
+    mkdir -p opencode/plugins/opencode-ctl-mcp-opencode/bin
+    if [ -f "target/release/opencode-ctl-cc-mcp.exe" ]; then \
+        cp "target/release/opencode-ctl-cc-mcp.exe" opencode/plugins/opencode-ctl-mcp-opencode/bin/; \
+    else \
+        cp "target/release/opencode-ctl-cc-mcp" opencode/plugins/opencode-ctl-mcp-opencode/bin/; \
+    fi
+    @echo "Plugin binary staged in opencode/plugins/opencode-ctl-mcp-opencode/bin/"
+
+# Build the repo-tasks-mcp-qwen Qwen Code extension's binary into its bin/ directory.
+# Windows developers run this locally; CI produces the other platforms.
+build-repo-tasks-mcp-qwen:
+    cargo build -p repo-tasks-mcp-qwen --release --bin repo-tasks-qwen-mcp
+    mkdir -p qwen/plugins/repo-tasks-mcp-qwen/bin
+    for b in repo-tasks-qwen-mcp; do \
+        if [ -f "target/release/$b.exe" ]; then \
+            cp "target/release/$b.exe" qwen/plugins/repo-tasks-mcp-qwen/bin/; \
+        else \
+            cp "target/release/$b" qwen/plugins/repo-tasks-mcp-qwen/bin/; \
+        fi; \
+    done
+    @echo "Plugin binaries staged in qwen/plugins/repo-tasks-mcp-qwen/bin/"
+
+# Stage repo-tasks-mcp-opencode's MCP binary (the cc front's) into its bin/ directory.
+build-repo-tasks-mcp-opencode:
+    cargo build -p repo-tasks-mcp-cc --release --bin repo-tasks-cc-mcp
+    mkdir -p opencode/plugins/repo-tasks-mcp-opencode/bin
+    if [ -f "target/release/repo-tasks-cc-mcp.exe" ]; then \
+        cp "target/release/repo-tasks-cc-mcp.exe" opencode/plugins/repo-tasks-mcp-opencode/bin/; \
+    else \
+        cp "target/release/repo-tasks-cc-mcp" opencode/plugins/repo-tasks-mcp-opencode/bin/; \
+    fi
+    @echo "Plugin binary staged in opencode/plugins/repo-tasks-mcp-opencode/bin/"
+
 # Stage rtk-mcp-opencode's MCP binary into its bin/ directory.
 build-rtk-mcp-opencode:
     cargo build -p rtk-mcp-cc --release --bin rtk-cc-mcp
@@ -282,6 +569,58 @@ build-re-ghidra-mcp-opencode:
     fi
     @echo "Plugin binary staged in opencode/plugins/re-ghidra-mcp-opencode/bin/"
 
+# Build the rtk-mcp-agy plugin's binaries into its bin/ directory.
+build-rtk-mcp-agy:
+    cargo build -p rtk-mcp-agy --release --bin rtk-mcp --bin rtk-hook-preinvocation
+    mkdir -p antigravity/plugins/rtk-mcp-agy/bin
+    for b in rtk-mcp rtk-hook-preinvocation; do \
+        if [ -f "target/release/$b.exe" ]; then \
+            cp "target/release/$b.exe" antigravity/plugins/rtk-mcp-agy/bin/; \
+        else \
+            cp "target/release/$b" antigravity/plugins/rtk-mcp-agy/bin/; \
+        fi; \
+    done
+    @echo "Plugin binaries staged in antigravity/plugins/rtk-mcp-agy/bin/"
+
+# Build the opencode-ctl-mcp-agy plugin's binary into its bin/ directory.
+build-opencode-ctl-mcp-agy:
+    cargo build -p opencode-ctl-mcp-agy --release --bin opencode-ctl-agy-mcp
+    mkdir -p antigravity/plugins/opencode-ctl-mcp-agy/bin
+    for b in opencode-ctl-agy-mcp; do \
+        if [ -f "target/release/$b.exe" ]; then \
+            cp "target/release/$b.exe" antigravity/plugins/opencode-ctl-mcp-agy/bin/; \
+        else \
+            cp "target/release/$b" antigravity/plugins/opencode-ctl-mcp-agy/bin/; \
+        fi; \
+    done
+    @echo "Plugin binaries staged in antigravity/plugins/opencode-ctl-mcp-agy/bin/"
+
+# Build the repo-tasks-mcp-agy plugin's binary into its bin/ directory.
+build-repo-tasks-mcp-agy:
+    cargo build -p repo-tasks-mcp-agy --release --bin repo-tasks-agy-mcp
+    mkdir -p antigravity/plugins/repo-tasks-mcp-agy/bin
+    for b in repo-tasks-agy-mcp; do \
+        if [ -f "target/release/$b.exe" ]; then \
+            cp "target/release/$b.exe" antigravity/plugins/repo-tasks-mcp-agy/bin/; \
+        else \
+            cp "target/release/$b" antigravity/plugins/repo-tasks-mcp-agy/bin/; \
+        fi; \
+    done
+    @echo "Plugin binaries staged in antigravity/plugins/repo-tasks-mcp-agy/bin/"
+
+# Build the re-ghidra-mcp-agy plugin's binaries into its bin/ directory.
+build-re-ghidra-mcp-agy:
+    cargo build -p re-ghidra-mcp-agy --release --bin re-ghidra-agy-mcp --bin re-ghidra-agy-hook
+    mkdir -p antigravity/plugins/re-ghidra-mcp-agy/bin
+    for b in re-ghidra-agy-mcp re-ghidra-agy-hook; do \
+        if [ -f "target/release/$b.exe" ]; then \
+            cp "target/release/$b.exe" antigravity/plugins/re-ghidra-mcp-agy/bin/; \
+        else \
+            cp "target/release/$b" antigravity/plugins/re-ghidra-mcp-agy/bin/; \
+        fi; \
+    done
+    @echo "Plugin binaries staged in antigravity/plugins/re-ghidra-mcp-agy/bin/"
+
 # Assemble the installable plugin zips for a published release, the same way
 # .github/workflows/plugin-bundles.yml does — for testing a change to the
 # bundling before tagging, or for rebuilding an asset by hand.
@@ -292,7 +631,7 @@ build-re-ghidra-mcp-opencode:
 bundle-plugins tag:
     #!/usr/bin/env bash
     set -euo pipefail
-    names=$(jq -r '.plugins[].name' .claude-plugin/marketplace.json | tr -d '\r')
+    names=$(bash scripts/registry-plugins.sh claude-code --exclude-skills-only | tr -d '\r')
     rm -rf target/plugin-assets target/plugin-bundles
     mkdir -p target/plugin-assets
     for name in $names; do
@@ -312,7 +651,7 @@ bundle-plugins tag:
 bundle-qwen tag:
     #!/usr/bin/env bash
     set -euo pipefail
-    names=$(jq -r '.plugins[].name' .qwen-plugin/marketplace.json | tr -d '\r')
+    names=$(bash scripts/registry-plugins.sh qwen --exclude-skills-only | tr -d '\r')
     rm -rf target/qwen-assets target/qwen-bundles
     mkdir -p target/qwen-assets
     for name in $names; do
@@ -321,6 +660,38 @@ bundle-qwen tag:
     done
     for name in $names; do
         bash scripts/bundle-qwen-extension.sh "$name" target/qwen-assets target/qwen-bundles
+    done
+
+# Assemble the installable OpenCode plugin zips from a working tree — the
+# local pre-tag counterpart of opencode-bundles.yml (no releases involved:
+# bundle-opencode-plugin.sh stages versioned source only).
+bundle-opencode:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    names=$(bash scripts/registry-plugins.sh opencode --exclude-skills-only | tr -d '\r')
+    rm -rf target/opencode-bundles
+    mkdir -p target/opencode-bundles
+    for name in $names; do
+        bash scripts/bundle-opencode-plugin.sh "opencode/plugins/$name" target/opencode-bundles
+    done
+
+# Assemble the installable Antigravity plugin zips for a published release.
+#
+# Unix only: the bundles carry exec bits that a Windows zip cannot record, and
+# MSYS resolves `bin/foo` to `bin/foo.exe` and would overwrite the binary with
+# the dispatcher. On a Windows machine run this from WSL.
+bundle-agy tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    names=$(bash scripts/registry-plugins.sh antigravity --exclude-skills-only | tr -d '\r')
+    rm -rf target/agy-assets target/agy-bundles
+    mkdir -p target/agy-assets
+    for name in $names; do
+        gh release download "{{ tag }}" -D target/agy-assets \
+            -p "$name-*.tar.xz" -p "$name-*.zip" --clobber
+    done
+    for name in $names; do
+        bash scripts/bundle-agy-plugin.sh "$name" target/agy-assets target/agy-bundles
     done
 
 # Regenerate EVERY plugin's committed copy of the ghidra-re-driver skill from
@@ -336,13 +707,31 @@ bundle-qwen tag:
 # re-ghidra-mcp-qwen::skill_emit.
 emit-ghidra-skill: build-re-ghidra-mcp-cc
     cargo build -p re-ghidra-mcp-qwen --release --bin re-ghidra-qwen-mcp
+    mkdir -p antigravity/plugins/re-ghidra-mcp-agy/skills/ghidra-re-driver
     ./claude-code/plugins/re-ghidra-mcp-cc/bin/re-ghidra-cc-mcp emit-skill \
         > claude-code/plugins/re-ghidra-mcp-cc/skills/ghidra-re-driver/SKILL.md
     ./target/release/re-ghidra-qwen-mcp emit-skill \
         > qwen/plugins/re-ghidra-mcp-qwen/skills/ghidra-re-driver/SKILL.md
     ./claude-code/plugins/re-ghidra-mcp-cc/bin/re-ghidra-cc-mcp emit-skill \
         > opencode/plugins/re-ghidra-mcp-opencode/skills/ghidra-re-driver/SKILL.md
-    @echo "Regenerated the committed ghidra-re-driver skill copies (claude-code, qwen, opencode)"
+    ./claude-code/plugins/re-ghidra-mcp-cc/bin/re-ghidra-cc-mcp emit-skill \
+        > antigravity/plugins/re-ghidra-mcp-agy/skills/ghidra-re-driver/SKILL.md
+    @echo "Regenerated the committed ghidra-re-driver skill copies (claude-code, qwen, opencode, antigravity)"
+
+# Regenerate the committed opencode-ctl-driver / opencode-ctl-doctor skill copies
+# for all four hosts (eight files) from the one engine binary.
+emit-opencode-ctl-skills: build-opencode-ctl-mcp-cc
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin=./claude-code/plugins/opencode-ctl-mcp-cc/bin/opencode-ctl-cc-mcp
+    for pair in cc:claude-code/plugins/opencode-ctl-mcp-cc qwen:qwen/plugins/opencode-ctl-mcp-qwen agy:antigravity/plugins/opencode-ctl-mcp-agy opencode:opencode/plugins/opencode-ctl-mcp-opencode; do
+        host=${pair%%:*}; dir=${pair#*:}
+        for name in opencode-ctl-driver opencode-ctl-doctor; do
+            mkdir -p "$dir/skills/$name"
+            "$bin" emit-skill "$name" --host "$host" > "$dir/skills/$name/SKILL.md"
+        done
+    done
+    echo "Regenerated the committed opencode-ctl skill copies (cc, qwen, agy, opencode)"
 
 # Run the live Ghidra suite. Needs a real Ghidra 12.1.2 + JDK 21 and an analyzed
 # fixture project; see shared/ghidra-mcp/tests/fixtures/README.md to build one.
@@ -418,7 +807,7 @@ clean-stale:
 # full rebuild.
 clean:
     cargo clean
-    rm -rf claude-code/plugins/example/bin claude-code/plugins/rtk-mcp-cc/bin claude-code/plugins/re-ghidra-mcp-cc/bin opencode/plugins/rtk-mcp-opencode/bin opencode/plugins/re-ghidra-mcp-opencode/bin qwen/plugins/*/bin antigravity/plugins/*/bin
+    rm -rf claude-code/plugins/example/bin claude-code/plugins/rtk-mcp-cc/bin claude-code/plugins/re-ghidra-mcp-cc/bin claude-code/plugins/opencode-ctl-mcp-cc/bin opencode/plugins/opencode-ctl-mcp-opencode/bin opencode/plugins/rtk-mcp-opencode/bin opencode/plugins/re-ghidra-mcp-opencode/bin qwen/plugins/*/bin antigravity/plugins/*/bin
     @echo "Removed target/ and staged plugin binaries."
 
 

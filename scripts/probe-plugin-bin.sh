@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# Copyright 2026 Costas Kirgoussios
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#
+# Source-available software. It is NOT open source.
+# Licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE) together
+# with the additional terms in LICENSE-ADDENDUM (evaluation grant,
+# anti-circumvention). See both files at the repository root.
+
 #
 # Run an assembled plugin's binaries the two ways Claude Code starts them, and
 # fail if the packaging — not the program — is what answers.
@@ -82,7 +90,7 @@ names=$(
                 | select(type == "string")
             ' "$config"
         done
-    } | sed 's#.*/bin/##; s#\.exe$##' | tr -d '\r' | sort -u
+    } | sed 's#[[:space:]].*##; s#.*/bin/##; s#\.exe$##' | tr -d '\r' | sort -u
 )
 [ -n "$names" ] || {
     echo "ERROR: $root declares no probed entry points (no \${CLAUDE_PLUGIN_ROOT}/bin/... or agy bare-name commands)." >&2

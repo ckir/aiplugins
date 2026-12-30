@@ -1,3 +1,11 @@
+// Copyright 2026 Costas Kirgoussios
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+//
+// Source-available software. It is NOT open source.
+// Licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE) together
+// with the additional terms in LICENSE-ADDENDUM (evaluation grant,
+// anti-circumvention). See both files at the repository root.
+
 //! The footprint document (spec §5).
 //!
 //! One per plugin, and the stable interface between everything downstream: the
@@ -51,8 +59,6 @@ pub struct Document {
     /// contract is already multi-agent when Qwen arrives.
     pub agent: &'static str,
     pub tree: Tree,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub plugin_version: Option<String>,
     pub probe: ProbeReport,
     /// Absent unless the probe succeeded.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -135,7 +141,6 @@ pub fn build(
     plugin: &str,
     plugin_dir: &Path,
     tree: Tree,
-    plugin_version: Option<&str>,
     outcome: &Outcome,
     files: &FileSources,
 ) -> Document {
@@ -163,7 +168,6 @@ pub fn build(
         plugin: plugin.to_string(),
         agent: "claude-code",
         tree,
-        plugin_version: plugin_version.map(str::to_string),
         probe: ProbeReport {
             status,
             detail,

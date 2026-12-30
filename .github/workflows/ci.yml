@@ -7,6 +7,18 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 
+# A new push to a pull request supersedes the run in flight, so it stops holding
+# runners (the macOS pool is the scarce one). Anything that is not a pull request
+# gets a group of its own, so a run on main is never cancelled by another.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+# Least privilege by default: every job here only reads the repository. A job that
+# needs more (none today) must say so itself, as site-stage does for its own scope.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -61,7 +73,18 @@ jobs:
         uses: taiki-e/install-action@nextest
 
       - name: Run tests
-        run: cargo nextest run --workspace
+        env:
+          # The repo-tasks Windows tests append what they measure here.
+          REPO_TASKS_CI_NOTES: ${{ runner.temp }}/repo-tasks-ci-notes.txt
+        run: cargo nextest run --workspace --no-fail-fast
+
+      - name: Upload the repo-tasks measurements
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: repo-tasks-ci-notes-${{ matrix.os }}
+          path: ${{ runner.temp }}/repo-tasks-ci-notes.txt
+          if-no-files-found: ignore
 
   opencode-test:
     name: OpenCode TS Tests (${{ matrix.os }})
@@ -79,6 +102,8 @@ jobs:
       - name: Run opencode plugin tests
         run: |
           for dir in opencode/plugins/*/; do
+            # skills-only plugins have no plugin.ts; check-opencode-wiring.sh check 1 is what fails loudly for a real plugin that lost its plugin.ts
+            [ -f "$dir/plugin.ts" ] || continue
             (cd "$dir" && bun install && bun test)
           done
         shell: bash
@@ -94,6 +119,13 @@ jobs:
 
       - name: Cache dependencies
         uses: Swatinem/rust-cache@v2
+
+      # A cargo build quietly rewrites a Cargo.lock that disagrees with the crate
+      # manifests, so a stale one fails nothing by itself. release-refresh.yml
+      # updates it on the release branch; this catches a crate version changed
+      # anywhere else without its lock entry.
+      - name: Check Cargo.lock matches the crate manifests
+        run: cargo metadata --locked --format-version 1 > /dev/null
 
       # Confirms every binary named in a plugin's hooks.json / .mcp.json is a
       # [[bin]] target this workspace builds. Those are plain strings that no
@@ -113,19 +145,234 @@ jobs:
       - name: Check marketplace manifest
         run: bash scripts/check-marketplace.sh
 
+      # The Qwen marketplace is a copy of each extension's own manifest, and a
+      # stale copy installs happily while advertising the wrong thing. This gate
+      # ran only in `just check` until check-gate-wiring.sh found CI never did.
+      - name: Check Qwen marketplace manifest
+        run: bash scripts/check-qwen-marketplace.sh
+
       - name: Check generated marketplaces are current
         run: bash scripts/gen-marketplaces.sh --check
+
+      # The install documents (each OpenCode INSTALL.md, the Antigravity and
+      # Qwen READMEs) pin a release, and release-refresh.yml rewrites the pin
+      # on the release branch. A pin that does not equal its manifest fails
+      # here, and the self-test proves the check rejects each seeded defect.
+      - name: Self-test the install-pins check
+        run: bash scripts/check-install-pins.sh --selftest
+
+      - name: Check install-document pins are current
+        run: bash scripts/check-install-pins.sh
+
+      # The root README's OpenCode table and URL list are written by hand;
+      # three of seven plugins were once missing from both with CI green.
+      - name: Self-test the README coverage check
+        run: bash scripts/check-readme-coverage.sh --selftest
+
+      - name: Check the root README covers every OpenCode plugin
+        run: bash scripts/check-readme-coverage.sh
 
       # Confirms each opencode/plugins/ plugin's id, opencode.jsonc, MCP commands,
       # and skill copies still agree with the sources they copy.
       - name: Check opencode wiring
         run: bash scripts/check-opencode-wiring.sh
 
+      - name: Self-test the opencode plugin pin bump script
+        run: bash scripts/bump-opencode-plugin.sh --selftest
+
+      - name: Self-test the runner-failure re-run decision
+        run: bash scripts/rerun-runner-failures.sh --selftest
+
+      # A gate nothing runs fails nothing, and dropping one from the `check`
+      # recipe, this file or lefthook.yml leaves every other check green. This
+      # requires every scripts/check-*.sh to be run by a recipe `just check`
+      # reaches and by CI, and the self-test proves it rejects each seeded defect.
+      - name: Self-test the gate-wiring check
+        run: bash scripts/check-gate-wiring.sh --selftest
+
+      - name: Check that every gate script is wired in
+        run: bash scripts/check-gate-wiring.sh
+
+      - name: Check antigravity wiring
+        run: bash scripts/check-agy-wiring.sh
+
+      - name: Check antigravity marketplace
+        run: bash scripts/check-agy-marketplace.sh
+
+      - name: Check footprint budgets
+        run: bash scripts/check-footprint-budgets.sh
+
+      - name: Check devtools skills
+        run: bash scripts/check-devtools-skills.sh
+
+      # The gate must fail on each seeded defect, or an edit to it could turn a
+      # failure branch into a no-op and leave it green.
+      - name: Check devtools skills gate against seeded defects
+        run: bash scripts/check-devtools-skills.sh --mutation-test
+
+      - name: Check the Rust scaffold skill
+        run: bash scripts/check-rust-scaffold.sh
+
+      # The gate must fail on each seeded defect, or an edit to it could turn a
+      # failure branch into a no-op and leave it green.
+      - name: Check the Rust scaffold gate against seeded defects
+        run: bash scripts/check-rust-scaffold.sh --mutation-test
+
+      # The gate only compares the committed copies; this runs the emitter that
+      # writes them and requires it to change nothing in a clean checkout.
+      - name: Install just
+        uses: taiki-e/install-action@just
+
+      - name: Check the devtools emit recipe reproduces the committed copies
+        run: |
+          just emit-devtools-skills
+          test -z "$(git status --porcelain)" || { git status --short; git diff --stat; exit 1; }
+
+      - name: Check skills bundles
+        run: bash scripts/check-skills-bundles.sh
+
+      # The release-wiring check parses the workflow YAML. ubuntu-24.04's system
+      # Python is externally managed (PEP 668) and may refuse a plain pip install;
+      # the runner is ephemeral, so overriding that is safe.
+      - name: Install PyYAML
+        run: python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --break-system-packages pyyaml
+
+      - name: Check skills release wiring
+        run: bash scripts/check-skills-release-wiring.sh
+
       # The dispatcher shipped as bin/<name> in every plugin bundle picks the
       # binary for the running platform, so any one machine covers exactly one
       # of its branches. This fakes the rest.
       - name: Check plugin bin dispatcher
         run: bash scripts/check-bundle-dispatch.sh
+
+      # Guards the Pages catalog generator, its invariants and the checker's
+      # own rejection of seeded defects.
+      - name: Check the Pages catalog and staging logic
+        run: just site-check
+
+  # mlc checks Markdown links, not paths written in backticks, so a document
+  # could name a path that no longer exists and fail nothing. This requires every
+  # path the contributor documents name to exist, and the self-test proves the
+  # check rejects each seeded defect. The check is bash, awk and git, and
+  # contributors run it through `just check` and lefthook on all three systems, so
+  # it runs on all three here: macOS has BSD awk and Windows runs Git Bash, and a
+  # Linux-only run would leave both unmeasured.
+  doc-paths:
+    name: Documented paths (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Self-test the documented-paths check
+        run: bash scripts/check-doc-paths.sh --selftest
+
+      - name: Check the paths named in the contributor documents
+        run: bash scripts/check-doc-paths.sh
+
+      # The same reasoning covers the other gates written in bash, awk and jq
+      # that contributors run through `just check` on all three systems. The
+      # wiring job above runs them on Linux; these steps measure macOS (bash
+      # 3.2, BSD awk and sed) and Git Bash, where they had never been run.
+      - name: Self-test the install-pins check
+        run: bash scripts/check-install-pins.sh --selftest
+
+      - name: Check install-document pins are current
+        run: bash scripts/check-install-pins.sh
+
+      - name: Self-test the README coverage check
+        run: bash scripts/check-readme-coverage.sh --selftest
+
+      - name: Check the root README covers every OpenCode plugin
+        run: bash scripts/check-readme-coverage.sh
+
+      - name: Self-test the gate-wiring check
+        run: bash scripts/check-gate-wiring.sh --selftest
+
+      - name: Check that every gate script is wired in
+        run: bash scripts/check-gate-wiring.sh
+
+  # The Rust scaffold ships to other repositories and works through bash scripts,
+  # git hooks, lefthook and gitleaks, all of which behave differently on Git Bash
+  # and on macOS. This applies it to throwaway repositories on all three systems,
+  # runs its own `just check` there, and weakens each gate once to see its test
+  # fail; a Linux-only run would leave Windows and macOS unmeasured.
+  rust-scaffold:
+    name: Rust scaffold (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install just, cargo-nextest, cargo-deny and typos
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-nextest,cargo-deny,typos
+
+      # The macOS runner has no Go on PATH (the first run failed with `go: command not
+      # found`), so Go is installed on all three runners rather than assumed.
+      - name: Install Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+
+      # lefthook and gitleaks have no cargo or install-action route. A version-pinned
+      # `go install` works the same on all three runners and is verified by Go's
+      # module checksum database. gitleaks declares its module path under the old
+      # organization name.
+      - name: Install lefthook and gitleaks
+        run: |
+          go install github.com/evilmartians/lefthook/v2@v2.1.17
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Test the Rust scaffold
+        run: bash scripts/test-rust-scaffold.sh
+
+  # Stages the Pages tree on pull requests so a staging failure is seen before
+  # the merge. On push to main docs.yml already stages, so this skips there.
+  site-stage:
+    name: Site staging
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@v2
+
+      # A restored rust-cache must never carry a stale target/doc/index.html (the
+      # old redirect) into stage-site.sh's collision guard, so drop the rustdoc
+      # output before rebuilding it.
+      - name: Remove stale rustdoc output
+        run: cargo clean --doc
+
+      - name: Build documentation
+        run: cargo doc --workspace --no-deps --document-private-items
+
+      - name: Stage the site
+        run: bash scripts/stage-site.sh
 
   # Fork 7a: one job, one OS. A footprint is a property of the schema, not of the
   # platform, so a matrix would triple the cost to answer the same question — and
@@ -162,8 +409,16 @@ jobs:
         run: |
           just build-rtk-mcp-cc
           just build-re-ghidra-mcp-cc
+          just build-opencode-ctl-mcp-cc
+          just build-repo-tasks-mcp-cc
           just build-rtk-mcp-opencode
           just build-re-ghidra-mcp-opencode
+          just build-rtk-mcp-agy
+          just build-re-ghidra-mcp-agy
+          just build-opencode-ctl-mcp-agy
+          just build-opencode-ctl-mcp-opencode
+          just build-repo-tasks-mcp-agy
+          just build-repo-tasks-mcp-opencode
 
       # Freshness: a committed document that no longer matches a fresh
       # measurement is caught here, before any threshold is consulted.
@@ -174,14 +429,14 @@ jobs:
           # by git, because a README is mostly hand-written prose with one
           # generated region in it — see the Justfile for why that distinction
           # matters locally.
-          readmes="README.md $(ls -d claude-code/plugins/*/README.md opencode/plugins/*/README.md)"
-          before=$(md5sum $readmes)
+          readmes=(README.md claude-code/plugins/*/README.md opencode/plugins/*/README.md antigravity/plugins/*/README.md)
+          before=$(md5sum "${readmes[@]}")
 
           just footprint-regen
 
-          if [ "$before" != "$(md5sum $readmes)" ]; then
+          if [ "$before" != "$(md5sum "${readmes[@]}")" ]; then
             echo "::error::A published footprint region is stale. Run 'just footprint-regen' and commit the regenerated README."
-            git --no-pager diff -- $readmes
+            git --no-pager diff -- "${readmes[@]}"
             exit 1
           fi
           # Two checks. `git diff` alone cannot see an UNTRACKED file, so a new
@@ -237,7 +492,7 @@ jobs:
         run: |
           # tr -d: the jq on the Windows image writes CRLF, and a plugin name
           # with a carriage return attached makes every path built from it wrong.
-          for plugin in $(jq -r '.plugins[].name' .claude-plugin/marketplace.json | tr -d '\r'); do
+          for plugin in $(bash scripts/registry-plugins.sh claude-code --exclude-skills-only | tr -d '\r'); do
             bash scripts/smoke-bundle.sh "$plugin"
           done
 
@@ -283,6 +538,38 @@ jobs:
           [ "$RUNNER_OS" = "Windows" ] && exe=".exe"
           env "CARGO_BIN_EXE_mock-rtk-cc=$(pwd)/target/debug/mock-rtk-cc$exe" \
             bash scripts/smoke-opencode.sh
+
+  # PR-time assembly: every plugin.ts plugin's zip builds and carries the file
+  # set an install needs. Tag-time bundling stays in opencode-bundles.yml;
+  # skills-only zips are covered by check-skills-bundles.sh in the checks job.
+  # Ubuntu only: both bundlers refuse Windows shells.
+  opencode-bundle-smoke:
+    name: OpenCode Bundle Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Assemble and verify every opencode plugin bundle
+        run: bash scripts/smoke-opencode-bundle.sh
+
+  agy-bundle-smoke:
+    name: Antigravity Bundle Smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Assemble and probe each Antigravity plugin
+        shell: bash
+        run: bash scripts/smoke-agy-bundle.sh
 
   deny:
     name: Dependency Audit

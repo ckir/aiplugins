@@ -1,3 +1,11 @@
+// Copyright 2026 Costas Kirgoussios
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+//
+// Source-available software. It is NOT open source.
+// Licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE) together
+// with the additional terms in LICENSE-ADDENDUM (evaluation grant,
+// anti-circumvention). See both files at the repository root.
+
 //! `rtk-mcp` — the plugin's MCP server, spoken over stdio.
 //!
 //! Antigravity launches this binary and talks line-delimited JSON-RPC to it on
@@ -27,10 +35,22 @@ fn main() {
         );
         println!();
         println!("Usage: rtk-mcp");
-        println!("  JSON-RPC MCP server over stdin/stdout. Exposes a single tool:");
+        println!("  JSON-RPC MCP server over stdin/stdout. Exposes 4 tools:");
         println!(
-            "    {}  — Rewrites the given CommandLine via `rtk rewrite` and executes it.",
+            "    {}      — Rewrites the given CommandLine via `rtk rewrite` and executes it.",
             rtk_mcp_agy::TOOL_NAME
+        );
+        println!(
+            "    {}     — Reports rtk token-savings statistics.",
+            rtk_mcp_agy::TOOL_GAIN
+        );
+        println!(
+            "    {}    — Shows how rtk would rewrite a shell command without running it.",
+            rtk_mcp_agy::TOOL_CHECK
+        );
+        println!(
+            "    {} — Analyzes past session history for missed token savings.",
+            rtk_mcp_agy::TOOL_DISCOVER
         );
         return;
     }

@@ -5,7 +5,11 @@
       "dir": "claude-code/plugins",
       "plugins": [
         "rtk-mcp-cc",
-        "re-ghidra-mcp-cc"
+        "re-ghidra-mcp-cc",
+        "aiplugins-devtools-cc",
+        "repo-user-guide-cc",
+        "opencode-ctl-mcp-cc",
+        "repo-tasks-mcp-cc"
       ],
       "marketplace": ".claude-plugin/marketplace.json",
       "manifestPattern": "claude-code/plugins/{plugin}/.claude-plugin/plugin.json",
@@ -14,14 +18,25 @@
       "notPublished": [
         "example"
       ],
-      "versionedSourceUrl": true
+      "versionedSourceUrl": true,
+      "publishedNames": {
+        "aiplugins-devtools-cc": "aiplugins-devtools",
+        "repo-user-guide-cc": "repo-user-guide"
+      },
+      "skillsOnly": [
+        "aiplugins-devtools-cc",
+        "repo-user-guide-cc"
+      ]
     },
     {
       "id": "qwen",
       "dir": "qwen/plugins",
       "plugins": [
         "rtk-mcp-qwen",
-        "re-ghidra-mcp-qwen"
+        "re-ghidra-mcp-qwen",
+        "aiplugins-devtools-qwen",
+        "opencode-ctl-mcp-qwen",
+        "repo-tasks-mcp-qwen"
       ],
       "marketplace": ".qwen-plugin/marketplace.json",
       "manifestPattern": "qwen/plugins/{plugin}/qwen-extension.json",
@@ -30,7 +45,13 @@
       "notPublished": [
         "example"
       ],
-      "versionedSourceUrl": true
+      "versionedSourceUrl": true,
+      "publishedNames": {
+        "aiplugins-devtools-qwen": "aiplugins-devtools"
+      },
+      "skillsOnly": [
+        "aiplugins-devtools-qwen"
+      ]
     },
     {
       "id": "opencode",
@@ -38,28 +59,54 @@
       "plugins": [
         "rtk-mcp-opencode",
         "re-ghidra-mcp-opencode",
-        "todov2-opencode"
+        "todov2-opencode",
+        "aiplugins-devtools-opencode",
+        "repo-user-guide-opencode",
+        "opencode-ctl-mcp-opencode",
+        "repo-tasks-mcp-opencode"
       ],
       "marketplace": ".opencode-plugin/marketplace.json",
       "manifestPattern": "opencode/plugins/{plugin}/package.json",
       "artifactSuffix": "-opencode.zip",
       "sourceUrlBase": "https://github.com/ckir/aiplugins/releases/download",
       "versionedSourceUrl": true,
-      "notPublished": []
+      "notPublished": [],
+      "publishedNames": {
+        "aiplugins-devtools-opencode": "aiplugins-devtools",
+        "repo-user-guide-opencode": "repo-user-guide"
+      },
+      "skillsOnly": [
+        "aiplugins-devtools-opencode",
+        "repo-user-guide-opencode"
+      ]
     },
     {
       "id": "antigravity",
       "dir": "antigravity/plugins",
       "plugins": [
         "rtk-mcp-agy",
-        "re-ghidra-mcp-agy"
+        "re-ghidra-mcp-agy",
+        "aiplugins-devtools-agy",
+        "repo-user-guide-agy",
+        "opencode-ctl-mcp-agy",
+        "repo-tasks-mcp-agy"
       ],
       "marketplace": ".agy-plugin/marketplace.json",
       "manifestPattern": "antigravity/plugins/{plugin}/plugin.json",
       "artifactSuffix": "-agy-plugin.zip",
       "sourceUrlBase": "https://github.com/ckir/aiplugins/releases/download",
       "versionedSourceUrl": true,
-      "notPublished": []
+      "notPublished": [
+        "example"
+      ],
+      "publishedNames": {
+        "aiplugins-devtools-agy": "aiplugins-devtools",
+        "repo-user-guide-agy": "repo-user-guide"
+      },
+      "skillsOnly": [
+        "aiplugins-devtools-agy",
+        "repo-user-guide-agy"
+      ]
     }
   ]
 }

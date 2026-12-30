@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# Copyright 2026 Costas Kirgoussios
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#
+# Source-available software. It is NOT open source.
+# Licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE) together
+# with the additional terms in LICENSE-ADDENDUM (evaluation grant,
+# anti-circumvention). See both files at the repository root.
+
 #
 # Assemble one self-contained, installable zip for a Qwen Code extension.
 #
@@ -95,12 +103,16 @@ targets=$(sed -n 's/^targets = \[\(.*\)\]$/\1/p' "$repo/dist-workspace.toml" |
 # from the manifest, rather than from whatever the archives happen to contain,
 # makes this the same contract every installer enforces: every
 # `${extensionPath}/bin/X` reference has to end up as a real file in bin/.
+# A hook's `command` may carry arguments after the binary
+# (`${extensionPath}${/}bin${/}X reminder --event qwen`); the first sed expression
+# drops them, as bundle-plugin.sh and bundle-agy-plugin.sh do, or the unquoted
+# loops below would split them into binary names.
 binaries=$(
     jq -r '
         ([.. | objects | .command? // empty] | .[] | select(type == "string" and contains("bin")))
         | select(contains("extensionPath") or contains("${extensionPath}"))
     ' "$src/qwen-extension.json" |
-    sed 's#.*\${/}##; s#\.exe$##' |
+    sed 's#[[:space:]].*##; s#.*\${/}##; s#\.exe$##' |
     tr -d '\r' |
     sort -u
 )
@@ -112,6 +124,16 @@ binaries=$(
 mkdir -p "$outdir"
 outdir=$(cd "$outdir" && pwd)
 stage="$outdir/$ext"
+# The rm -rf below deletes $stage. Refuse a stage that is, contains, or sits inside the
+# plugin source, so an out-dir such as the plugin's parent cannot delete the source tree.
+src_phys=$(cd -P -- "$src" && pwd -P)
+stage_phys="$(cd -P -- "$outdir" && pwd -P)/$ext"
+case "$stage_phys/" in
+    "$src_phys"/*) echo "ERROR: staging dir $stage_phys overlaps the source $src_phys (inside or equal)." >&2; exit 1 ;;
+esac
+case "$src_phys/" in
+    "$stage_phys"/*) echo "ERROR: staging dir $stage_phys overlaps the source $src_phys (contains it)." >&2; exit 1 ;;
+esac
 rm -rf "$stage"
 mkdir -p "$stage/bin"
 
@@ -198,7 +220,12 @@ rm -f "$zipfile"
 # Zip the staging tree's children by name rather than `.`: some zip
 # implementations keep the "./" prefix, and the installer looks for
 # `qwen-extension.json` by exact entry name.
-(cd "$stage" && zip -q -r "$zipfile" -- $(ls -A))
+(
+    cd "$stage"
+    shopt -s dotglob nullglob
+    children=(*)
+    zip -q -r "$zipfile" -- "${children[@]}"
+)
 rm -rf "$outdir/.extract"
 
 # Everything below is verification. A bundle wrong in any of these ways installs

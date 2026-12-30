@@ -1,3 +1,11 @@
+// Copyright 2026 Costas Kirgoussios
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+//
+// Source-available software. It is NOT open source.
+// Licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE) together
+// with the additional terms in LICENSE-ADDENDUM (evaluation grant,
+// anti-circumvention). See both files at the repository root.
+
 //! End-to-end tests that drive the real `rtk-mcp` and `rtk-hook-preinvocation`
 //! binaries.
 //!
@@ -170,9 +178,12 @@ fn tools_list_advertises_rtk_run_with_its_schema() {
     }));
 
     let tools = response["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 1, "exactly one tool, got: {response}");
+    assert_eq!(tools.len(), 4, "four tools, got: {response}");
 
-    let tool = &tools[0];
+    let tool = tools
+        .iter()
+        .find(|t| t["name"] == "rtk_run")
+        .expect("rtk_run tool");
     assert_eq!(tool["name"], "rtk_run");
 
     let schema = &tool["inputSchema"];
@@ -406,6 +417,15 @@ fn mcp_binary_reports_version_and_help() {
 
     let help = run_flag(bin, "--help");
     assert!(help.contains("rtk_run"), "help must name the tool: {help}");
+    assert!(help.contains("rtk_gain"), "help must name rtk_gain: {help}");
+    assert!(
+        help.contains("rtk_check"),
+        "help must name rtk_check: {help}"
+    );
+    assert!(
+        help.contains("rtk_discover"),
+        "help must name rtk_discover: {help}"
+    );
 }
 
 #[test]
@@ -445,9 +465,11 @@ fn preinvocation_emits_a_single_ephemeral_message() {
 #[test]
 fn preinvocation_names_the_registered_server_and_tool() {
     // This is a cross-file contract with no compiler behind it: the message
-    // tells the model to call ServerName='rtkmcp' / ToolName='rtk_run', and
-    // those names must match mcp_config.json and tools/list respectively.
-    // Rename either side alone and the hook silently points at nothing.
+    // tells the model to call ServerName='<plugin>_<server>' / ToolName='rtk_run'.
+    // Antigravity namespaces a plugin's MCP server as `<plugin.json name>_<mcp_config.json key>`
+    // (measured 2026-11-03 on a live session), so the expected name is rebuilt
+    // here from those two files, and the tool name from tools/list. Rename any
+    // side alone and the hook silently points at nothing.
     let out = Command::new(env!("CARGO_BIN_EXE_rtk-hook-preinvocation"))
         .output()
         .expect("run hook");
@@ -469,10 +491,17 @@ fn preinvocation_names_the_registered_server_and_tool() {
         .next()
         .expect("one registered server")
         .clone();
+    let plugin: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/plugin.json"))
+            .expect("read plugin.json"),
+    )
+    .expect("valid plugin.json");
+    let plugin_name = plugin["name"].as_str().expect("plugin.json name");
+    let namespaced = format!("{plugin_name}_{registered}");
 
     assert!(
-        message.contains(&format!("ServerName='{registered}'")),
-        "hook must name the registered server {registered:?}: {message}"
+        message.contains(&format!("ServerName='{namespaced}'")),
+        "hook must name the namespaced server {namespaced:?}: {message}"
     );
 
     let tool = request(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))["result"]

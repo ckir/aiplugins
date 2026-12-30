@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# Copyright 2026 Costas Kirgoussios
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#
+# Source-available software. It is NOT open source.
+# Licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE) together
+# with the additional terms in LICENSE-ADDENDUM (evaluation grant,
+# anti-circumvention). See both files at the repository root.
+
 #
 # Assemble a host-only plugin bundle from locally built binaries and probe it.
 #
@@ -43,7 +51,7 @@ binaries=$(
             | .[]
             | select(type == "string" and contains("CLAUDE_PLUGIN_ROOT"))
         ' "$config"
-    done | sed 's#.*/bin/##; s#\.exe$##' | tr -d '\r' | sort -u
+    done | sed 's#[[:space:]].*##; s#.*/bin/##; s#\.exe$##' | tr -d '\r' | sort -u
 )
 [ -n "$binaries" ] || {
     echo "ERROR: $plugin declares no \${CLAUDE_PLUGIN_ROOT}/bin/... commands." >&2

@@ -1,4 +1,12 @@
 #!/usr/bin/env bash
+# Copyright 2026 Costas Kirgoussios
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+#
+# Source-available software. It is NOT open source.
+# Licensed under the PolyForm Noncommercial License 1.0.0 (LICENSE) together
+# with the additional terms in LICENSE-ADDENDUM (evaluation grant,
+# anti-circumvention). See both files at the repository root.
+
 #
 # Verify that every binary a plugin config points at actually exists as a
 # [[bin]] target in this workspace.
@@ -35,7 +43,9 @@ checked=0
 while IFS= read -r reference; do
     file=${reference%%::*}
     command=${reference#*::}
-    name=$(basename "$command")
+    # A hook may run the binary with a subcommand and flags; only the first
+    # whitespace-separated word is the binary path.
+    name=$(basename "${command%%[[:space:]]*}")
     name=${name%.exe}
     checked=$((checked + 1))
 

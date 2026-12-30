@@ -51,6 +51,67 @@
         "mcp",
         "rust"
       ]
+    },
+    {
+      "name": "aiplugins-devtools",
+      "source": {
+        "source": "archive",
+        "url": "https://github.com/ckir/aiplugins/releases/download/aiplugins-devtools-qwen-v0.5.0/aiplugins-devtools-qwen-extension.zip"
+      },
+      "description": "Dev-tool skills container for AI coding agents; first skill: code-review-and-quality, a multi-axis code review.",
+      "author": {
+        "name": "AI Plugins Marketplace Contributors"
+      },
+      "homepage": "https://github.com/ckir/aiplugins/tree/main/qwen/plugins/aiplugins-devtools-qwen",
+      "license": "PolyForm-Noncommercial-1.0.0",
+      "category": "development",
+      "keywords": [
+        "skills",
+        "code-review",
+        "devtools"
+      ]
+    },
+    {
+      "name": "opencode-ctl-mcp-qwen",
+      "source": {
+        "source": "archive",
+        "url": "https://github.com/ckir/aiplugins/releases/download/opencode-ctl-mcp-qwen-v0.2.0/opencode-ctl-mcp-qwen-extension.zip"
+      },
+      "description": "Delegate bounded work to an OpenCode worker session from Qwen Code over MCP: start and inspect the OpenCode service, create sessions, send prompts, wait for the turn, read messages and changes, and answer permission and form requests.",
+      "author": {
+        "name": "AI Plugins Marketplace Contributors"
+      },
+      "homepage": "https://github.com/ckir/aiplugins/tree/main/qwen/plugins/opencode-ctl-mcp-qwen",
+      "license": "PolyForm-Noncommercial-1.0.0",
+      "category": "development",
+      "keywords": [
+        "opencode",
+        "mcp",
+        "subagent",
+        "delegate",
+        "rust"
+      ]
+    },
+    {
+      "name": "repo-tasks-mcp-qwen",
+      "source": {
+        "source": "archive",
+        "url": "https://github.com/ckir/aiplugins/releases/download/repo-tasks-mcp-qwen-v0.3.0/repo-tasks-mcp-qwen-extension.zip"
+      },
+      "description": "A task list kept per git repository, shared with other agents working in it: four MCP tools to create, list, read and update tasks, and a session-start line saying how many are open.",
+      "author": {
+        "name": "AI Plugins Marketplace Contributors"
+      },
+      "homepage": "https://github.com/ckir/aiplugins/tree/main/qwen/plugins/repo-tasks-mcp-qwen",
+      "license": "PolyForm-Noncommercial-1.0.0",
+      "category": "development",
+      "keywords": [
+        "tasks",
+        "todo",
+        "mcp",
+        "repository",
+        "rust"
+      ]
     }
   ]
 }
