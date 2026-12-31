@@ -244,6 +244,104 @@ fn hook_honours_the_settings_file() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+// ── Hook: per-segment fallback (issue #191) ────────────────────────────
+
+#[test]
+fn hook_rewrites_the_safe_segments_of_a_line_rtk_declines() {
+    // rtk declines this whole line because of the `$( )` in the second half.
+    // The first half does not depend on it and must still be rewritten.
+    let line = r#"git status --short; echo "h=$(git rev-parse HEAD)""#;
+    let (stdout, ok) = run_hook(&event(line), &[]);
+    assert!(ok);
+    assert_eq!(
+        rewritten(&stdout).as_deref(),
+        Some(r#"rtk git status --short; echo "h=$(git rev-parse HEAD)""#)
+    );
+
+    // The rest of the tool input survives, as it does in rtk's own verdicts.
+    let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        json["hookSpecificOutput"]["updatedInput"]["description"],
+        "a command"
+    );
+}
+
+#[test]
+fn hook_leaves_a_heredoc_and_everything_after_it_alone() {
+    let line = "git status\ncat <<'EOF' > notes.txt\ngit log; it's text\nEOF\ngit diff";
+    let (stdout, ok) = run_hook(&event(line), &[]);
+    assert!(ok);
+    assert_eq!(
+        rewritten(&stdout).as_deref(),
+        Some("rtk git status\ncat <<'EOF' > notes.txt\ngit log; it's text\nEOF\ngit diff")
+    );
+}
+
+#[test]
+fn hook_leaves_file_readers_in_a_declined_line_alone() {
+    // A `Read(//**/.env)` deny rule covers `grep KEY .env` but not
+    // `rtk grep KEY .env`; the fallback must not lift it.
+    let line = "grep KEY .env; git status; echo $(date)";
+    let (stdout, ok) = run_hook(&event(line), &[]);
+    assert!(ok);
+    assert_eq!(
+        rewritten(&stdout).as_deref(),
+        Some("grep KEY .env; rtk git status; echo $(date)")
+    );
+}
+
+#[test]
+fn hook_stays_silent_when_no_segment_can_be_rewritten() {
+    let (stdout, ok) = run_hook(&event("cd /x; (git status)"), &[]);
+    assert!(ok);
+    assert_eq!(rewritten(&stdout), None, "got: {stdout}");
+}
+
+#[test]
+fn hook_does_not_split_powershell_lines() {
+    // The splitter knows POSIX shell syntax only.
+    let input = serde_json::json!({
+        "tool_name": "PowerShell",
+        "tool_input": { "command": "git status; echo $(git rev-parse HEAD)" }
+    })
+    .to_string();
+    let (stdout, ok) = run_hook(&input, &[]);
+    assert!(ok);
+    assert_eq!(rewritten(&stdout), None, "got: {stdout}");
+}
+
+#[test]
+fn hook_never_forwards_a_segment_permission_decision() {
+    let line = "git status; echo $(whoami)";
+    let mode = [("MOCK_RTK_MODE", "allow")];
+
+    // `Bash(git status:*)` would not match `rtk git status`, so rewriting an
+    // auto-allowed segment would raise a prompt the original line did not.
+    let (stdout, ok) = run_hook(&event(line), &mode);
+    assert!(ok);
+    assert_eq!(rewritten(&stdout), None, "got: {stdout}");
+
+    // With prompts off there is nothing to raise. Even then, rtk's "allow" for
+    // one segment says nothing about the rest and must not ride along.
+    let mut input: serde_json::Value = serde_json::from_str(&event(line)).unwrap();
+    input["permission_mode"] = "bypassPermissions".into();
+    let (stdout, ok) = run_hook(&input.to_string(), &mode);
+    assert!(ok);
+    assert_eq!(
+        rewritten(&stdout).as_deref(),
+        Some("rtk git status; echo $(whoami)")
+    );
+    let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(json["hookSpecificOutput"]
+        .get("permissionDecision")
+        .is_none());
+
+    // And a segment rtk would deny or ask about leaves the line untouched.
+    let (stdout, ok) = run_hook(&event(line), &[("MOCK_RTK_MODE", "deny")]);
+    assert!(ok);
+    assert_eq!(rewritten(&stdout), None, "got: {stdout}");
+}
+
 #[test]
 fn hook_reports_its_version_and_help() {
     for flag in ["--version", "--help"] {

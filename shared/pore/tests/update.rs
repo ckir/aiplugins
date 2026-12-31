@@ -718,7 +718,6 @@ fn wait_until_no_tantivy_worker() -> Vec<String> {
 fn too_large_exit_uses_the_same_teardown() {
     if !cfg!(target_os = "linux") {
         eprintln!("skipped: the thread check reads /proc/self/task and is Linux-only");
-        return;
     }
     #[cfg(target_os = "linux")]
     {

@@ -22,6 +22,7 @@
 //!   `fail`    — exit non-zero
 //!   `garbage` — exit 0 but write prose to stdout instead of JSON
 //!   `silent`  — exit 0 with no output at all
+//!   `allow` / `deny` — attach that `permissionDecision` to every rewrite
 
 use std::io::Read;
 
@@ -77,7 +78,8 @@ fn main() {
 }
 
 /// Emulate `rtk hook claude`: read the PreToolUse event, rewrite `cmd` to
-/// `rtk cmd` — unless it is already rewritten, in which case say nothing.
+/// `rtk cmd` — unless it is already rewritten, or is a line rtk declines, in
+/// which case say nothing.
 fn hook_claude(mode: &str) {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
@@ -90,7 +92,10 @@ fn hook_claude(mode: &str) {
         return;
     }
 
-    let Some(command) = extract_command(&input) else {
+    let Ok(mut event) = serde_json::from_str::<serde_json::Value>(&input) else {
+        return;
+    };
+    let Some(command) = event["tool_input"]["command"].as_str().map(str::to_string) else {
         return;
     };
     // The idempotency property probed against the real rtk: feeding back an
@@ -98,22 +103,34 @@ fn hook_claude(mode: &str) {
     if command.starts_with("rtk ") {
         return;
     }
+    // rtk 1.4.0 declines a whole line when any part of it uses one of these
+    // constructs (issue #191). The mock keeps that behaviour so the hook's
+    // per-segment fallback has something to fall back from.
+    if ["$(", "`", "<<", " > ", "("]
+        .iter()
+        .any(|c| command.contains(c))
+    {
+        return;
+    }
+    // Nor does it touch a command it has no rule for.
+    if command.starts_with("echo ") || command.starts_with("cd ") {
+        return;
+    }
 
-    println!(
-        r#"{{"hookSpecificOutput":{{"hookEventName":"PreToolUse","permissionDecisionReason":"RTK auto-rewrite","updatedInput":{{"command":"rtk {}"}}}}}}"#,
-        command.replace('\\', "\\\\").replace('"', "\\\"")
-    );
-}
-
-/// Pull `tool_input.command` out of the event without pulling in a JSON parser.
-/// The mock only ever sees payloads the tests write, so a substring scan is
-/// enough — and keeps the fixture free of assumptions about escaping.
-fn extract_command(input: &str) -> Option<String> {
-    let key = "\"command\":\"";
-    let start = input.find(key)? + key.len();
-    let rest = &input[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
+    // Like the real thing, echo the rest of `tool_input` back unchanged.
+    let mut updated = event["tool_input"].take();
+    updated["command"] = serde_json::Value::String(format!("rtk {command}"));
+    let mut output = serde_json::json!({
+        "hookEventName": "PreToolUse",
+        "permissionDecisionReason": "RTK auto-rewrite",
+        "updatedInput": updated,
+    });
+    // `MOCK_RTK_MODE=allow` / `deny` attach a permission decision, which the
+    // real rtk does not do today but the hook must not mishandle if it starts.
+    if mode == "allow" || mode == "deny" {
+        output["permissionDecision"] = serde_json::Value::String(mode.to_string());
+    }
+    println!("{}", serde_json::json!({ "hookSpecificOutput": output }));
 }
 
 fn render(positional: &[&String], flags: &[&String]) -> String {

@@ -10,12 +10,12 @@ Code, and `antigravity/plugins/rtk-mcp-agy` for Antigravity.
 <!-- footprint:begin -->
 ### Context footprint
 
-Installing this plugin adds **≥ 3,690 bytes** to every request, for the whole session. A further **≥ 6,091 bytes** load only when one of its skills or agents is actually invoked.
+Installing this plugin adds **≥ 3,690 bytes** to every request, for the whole session. A further **≥ 6,275 bytes** load only when one of its skills or agents is actually invoked.
 
 | Tier | Bytes | When you pay it |
 |---|---|---|
 | Resident | ≥ 3,690 | Every request, for the whole session |
-| Invocation | ≥ 6,091 | Only when that skill or agent runs |
+| Invocation | ≥ 6,275 | Only when that skill or agent runs |
 
 **Bytes, not tokens.** This is the exact serialised size of what the host loads, measured by probing the plugin's own MCP server and reading its skill and agent frontmatter. It is not a token count and does not convert to one at a fixed rate — treat it as a figure you can compare between plugins, not as a context budget.
 
@@ -36,13 +36,45 @@ $ echo '{"tool_name":"Bash","tool_input":{"command":"cat README.md"}}' | rtk hoo
  "updatedInput":{"command":"rtk read README.md"}}}
 ```
 
-So this plugin **owns no rewriting logic**. `rtk-cc-hook` pipes the event to
+So this plugin **owns no rewrite rules**. `rtk-cc-hook` pipes the event to
 `rtk hook claude` and forwards the verdict. Re-implementing the rewrite here
 would duplicate knowledge rtk owns and drift the moment rtk changes.
 
 > This is the opposite of the Antigravity sibling, which needs an MCP proxy and
 > a prompt injection *because* agy's `PreToolUse` cannot modify tool arguments.
 > Claude Code can, so the direct hook is both simpler and more reliable.
+
+### Lines rtk declines as a whole
+
+`rtk hook claude` returns nothing for an entire line when any part of it uses a
+construct rtk cannot vouch for: `$( )`, backticks, a heredoc, a redirect to a
+file, a subshell, or a pipe together with braces. When that happens on a `Bash`
+call, `rtk-cc-hook` asks rtk again about each independent segment and leaves the
+rest exactly as written:
+
+```text
+git status --short; echo "h=$(git rev-parse HEAD)"
+rtk git status --short; echo "h=$(git rev-parse HEAD)"
+```
+
+Segments are separated by `;`, `&&`, `||` and newlines; a pipeline is one
+segment. The splitter gives up at the first heredoc, subshell or compound command
+(`if`, `for`, `{ … }`), so **nothing from that point on is rewritten**. At most
+the first 8 segments are considered. `PowerShell` lines are not split.
+
+A segment that your permission rules auto-allow is also left as written, unless
+the session bypasses permissions: `Bash(git status:*)` does not match
+`rtk git status`, so rewriting it would raise a prompt you did not have before.
+
+Commands that read or list files (`cat`, `grep`, `ls`, `find`, …) are left as
+written on such lines too. Claude Code applies `Read(...)` deny rules to
+`cat .env` but does not recognise `rtk read .env`. rtk itself has this gap on the
+lines it does rewrite ([rtk-ai/rtk#5259](https://github.com/rtk-ai/rtk/issues/5259)),
+and the fallback does not widen it.
+
+`rtk hook check` and the `rtk_check` tool report rtk's own answer for the whole
+line, so they say "No rewrite" for lines this hook partly rewrites. The same goes
+for a raw `rtk hook claude` entry in `settings.json`, which has no such fallback.
 
 ### Fail-open, always
 
@@ -237,6 +269,7 @@ claude-code/plugins/rtk-mcp-cc/
 ├── bin/                         # built binaries (gitignored)
 ├── src/
 │   ├── lib.rs                   # settings, argv building, hook decision (pure, tested)
+│   ├── segments.rs              # splits a line rtk declined into independent parts
 │   └── bin/
 │       ├── hook.rs              # PreToolUse hook binary
 │       └── mcp.rs               # MCP server binary
