@@ -109,6 +109,8 @@ exceptions = [
     # Each entry is the crate and version constraint, and its specific allow
     # list
     #{ allow = ["Zlib"], crate = "adler32" },
+    # The stemmer tantivy uses (via shared/pore).
+    { allow = ["BSD-3-Clause"], crate = "frostem" },
 ]
 
 # Some crates don't have (easily) machine readable licensing information,
