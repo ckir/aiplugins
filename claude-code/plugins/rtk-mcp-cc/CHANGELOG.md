@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.2](https://github.com/ckir/aiplugins/compare/rtk-mcp-cc-v0.8.1...rtk-mcp-cc-v0.8.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **rtk-mcp-cc:** rewrite the safe segments of a line rtk declines ([ba3a973](https://github.com/ckir/aiplugins/commit/ba3a973ceba0024d4fc1abe7c1e433095449a22c))
+* **rtk-mcp-cc:** rewrite the safe segments of a line rtk declines ([2edb76c](https://github.com/ckir/aiplugins/commit/2edb76cc135cfb26ccc8d4df715d3b16b51794df)), refs [#191](https://github.com/ckir/aiplugins/issues/191)
+
 ## [0.8.1](https://github.com/ckir/aiplugins/compare/rtk-mcp-cc-v0.8.0...rtk-mcp-cc-v0.8.1) (2026-10-22)
 
 

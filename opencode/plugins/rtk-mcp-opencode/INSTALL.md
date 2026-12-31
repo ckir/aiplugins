@@ -59,7 +59,7 @@ substitute the agreed versions everywhere `VERSION` and `CC_VERSION` appear):
 
 ```bash
 VERSION=0.10.1
-CC_VERSION=0.8.1
+CC_VERSION=0.8.2
 ```
 
 ### The plugin files
