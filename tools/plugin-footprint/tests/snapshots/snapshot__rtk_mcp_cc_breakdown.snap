@@ -4,7 +4,7 @@ expression: value
 ---
 {
   "invocation": {
-    "bytes": 6091,
+    "bytes": 6275,
     "sources": [
       {
         "bytes": 2539,
@@ -12,7 +12,7 @@ expression: value
         "kind": "skill_body"
       },
       {
-        "bytes": 3552,
+        "bytes": 3736,
         "id": "rtk-policy",
         "kind": "skill_body"
       }

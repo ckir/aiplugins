@@ -35,7 +35,9 @@ that expresses the intent; rtk handles the rest or gets out of the way.
 To see what rtk would do to a specific command without running it, call the
 `rtk_check` tool from this plugin's MCP server. That is the right way to answer
 "why did my command change?" — it reports the rewrite without executing
-anything.
+anything. It answers for the whole line: when it says "No rewrite" for a line
+containing `$( )`, a heredoc or a file redirect, the hook may still have rewritten
+the other segments of that line.
 
 ## Preferring token-cheap tools
 
